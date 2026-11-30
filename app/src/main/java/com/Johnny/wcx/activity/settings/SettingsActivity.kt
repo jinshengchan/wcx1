@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -92,6 +94,7 @@ import com.Johnny.wcx.ui.content.MiuixStackNavigator
 import com.Johnny.wcx.ui.content.liquid.vibrancy
 import com.Johnny.wcx.ui.utils.CommonContextWrapper
 import com.Johnny.wcx.ui.utils.theme.ModuleTheme
+import com.Johnny.wcx.ui.style.GradientIcon
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.launch
@@ -180,7 +183,8 @@ val FEATURE_CATEGORIES = listOf(
 /** Navigation targets for the Settings activity's stack. */
 internal sealed interface SettingsNavTarget {
     data object Main : SettingsNavTarget
-    data class Category(val name: String) : SettingsNavTarget
+    data class Category(val name: String, val feature: String? = null) : SettingsNavTarget
+    data object EnabledFeatures : SettingsNavTarget
     data object License : SettingsNavTarget
     data object Acknowledgements : SettingsNavTarget
     data object ScriptMarket : SettingsNavTarget
@@ -221,6 +225,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
         when (screen) {
             SettingsNavTarget.Main -> MainPagerScreen(
                 onOpenCategory = { push(SettingsNavTarget.Category(it)) },
+                onOpenEnabledFeatures = { push(SettingsNavTarget.EnabledFeatures) },
                 onOpenLicense = { push(SettingsNavTarget.License) },
                 onOpenAcknowledgements = { push(SettingsNavTarget.Acknowledgements) },
                 onOpenScriptMarket = { push(SettingsNavTarget.ScriptMarket) },
@@ -232,8 +237,14 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 
             is SettingsNavTarget.Category -> CategoryDetailScreen(
                 categoryName = screen.name,
+                focusedFeature = screen.feature,
                 onBack = pop,
                 onOpenSecretFriendDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
+            )
+
+            SettingsNavTarget.EnabledFeatures -> EnabledFeaturesScreen(
+                onBack = pop,
+                onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
             )
 
             SettingsNavTarget.License -> LicenseScreen(
@@ -264,6 +275,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 @Composable
 private fun MainPagerScreen(
     onOpenCategory: (String) -> Unit,
+    onOpenEnabledFeatures: () -> Unit,
     onOpenLicense: () -> Unit,
     onOpenAcknowledgements: () -> Unit,
     onOpenScriptMarket: () -> Unit,
@@ -296,6 +308,7 @@ private fun MainPagerScreen(
                 when (page) {
                     0 -> HomePager(
                         onOpenFeatures = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        onOpenEnabledFeatures = onOpenEnabledFeatures,
                         onOpenModuleHealth = onOpenModuleHealth,
                     )
                     1 -> FeaturesPager(onOpenCategory = onOpenCategory)
@@ -356,8 +369,12 @@ private fun MainPagerScreen(
                         animationSpec = tween(200),
                         label = "navIcon",
                     ) { selected ->
-                        M3Icon(
-                            imageVector = if (selected) item.filled else item.outlined,
+                        if (selected) GradientIcon(
+                            imageVector = item.filled,
+                            contentDescription = item.label,
+                            size = 24.dp,
+                        ) else M3Icon(
+                            imageVector = item.outlined,
                             contentDescription = item.label,
                         )
                     }
@@ -401,6 +418,8 @@ fun MiuixListScaffold(
     blurTopBar: Boolean = true,
     // 内容左右内边距。脚本 Tab 内嵌 Hchat 内容（其 SettingsCard 自带 12dp），此处传 0 避免双重内边距。
     horizontalPadding: Dp = 12.dp,
+    subtitle: String = "",
+    listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
@@ -428,6 +447,7 @@ fun MiuixListScaffold(
                 // Transparent so the miuix bar's own opaque surface doesn't hide the blur.
                 color = if (blurTopBar) Color.Transparent else MiuixTheme.colorScheme.surface,
                 title = title,
+                subtitle = subtitle,
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { navigationIcon?.invoke() },
             )
@@ -435,6 +455,7 @@ fun MiuixListScaffold(
         popupHost = {},
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxHeight()
                 // 修复「列表页顶部出现异常灰块」：内容超出/回弹时 backdrop 采样会越界绘制。

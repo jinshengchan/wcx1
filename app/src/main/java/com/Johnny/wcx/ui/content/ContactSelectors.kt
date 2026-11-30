@@ -298,7 +298,7 @@ fun BaseContactSelector(
     var selectedAggregationId by remember { mutableStateOf<String?>(null) }
     var selectedGroupingId by remember { mutableStateOf<String?>(null) }
 
-    var filtersExpanded by remember { mutableStateOf(true) }
+    var filtersExpanded by remember { mutableStateOf(false) }
 
     var sortMode by remember { mutableStateOf(SortMode.ALPHABETICAL) }
     var sortReversed by remember { mutableStateOf(false) }
@@ -1092,8 +1092,13 @@ private fun sortContactsByDisplayName(contacts: List<IWeContact>): List<IWeConta
  */
 private fun filterSortedContacts(sorted: List<IWeContact>, query: String): List<IWeContact> {
     if (query.isEmpty()) return sorted
-    return sorted.filter {
-        it.displayName.contains(query, ignoreCase = true) ||
-                it.wxId.contains(query, ignoreCase = true)
+    return sorted.filter { contact ->
+        contact.displayName.contains(query, ignoreCase = true) ||
+            contact.nickname.contains(query, ignoreCase = true) ||
+            contact.wxId.contains(query, ignoreCase = true) ||
+            (contact is WeContact && (
+                contact.remarkName.contains(query, ignoreCase = true) ||
+                    contact.customWxId.contains(query, ignoreCase = true)
+                ))
     }
 }

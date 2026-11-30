@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
@@ -188,11 +187,13 @@ private fun safeOpenUrl(context: Context, url: String) {
 }
 
 @Composable
-fun HomePager(onOpenFeatures: () -> Unit, onOpenModuleHealth: () -> Unit) {
+fun HomePager(
+    onOpenFeatures: () -> Unit,
+    onOpenEnabledFeatures: () -> Unit,
+    onOpenModuleHealth: () -> Unit,
+) {
     val context = LocalContext.current
-    val enabledCount = remember {
-        FeaturesProvider.ALL_HOOK_ITEMS.count { WePrefs.getBoolOrFalse(it.name) }
-    }
+    val enabledCount = enabledSettingsFeatures().size
     val totalCount = remember { FeaturesProvider.ALL_HOOK_ITEMS.size }
 
     var latestVersion by remember { mutableStateOf<String?>(null) }
@@ -242,33 +243,7 @@ fun HomePager(onOpenFeatures: () -> Unit, onOpenModuleHealth: () -> Unit) {
         isChecking = false
     }
 
-    MiuixListScaffold(title = "") {
-        // ---- 标题区域 ----
-        // fillMaxWidth + wrapContentHeight 防止无限高度约束导致灰色渲染
-        // background 设置与 TopAppBar 毛玻璃相同的背景色，避免滚动时出现灰色色块
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .padding(top = 0.dp, start = 16.dp, end = 16.dp),
-            ) {
-                Text(
-                    text = "WCX",
-                    fontSize = 40.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "微信，解锁超能力，重构你的使用体验",
-                    fontSize = 14.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-
+    MiuixListScaffold(title = "WCX", subtitle = "微信，解锁超能力，重构你的使用体验") {
         // ---- 大状态卡片 ----
         item {
             Spacer(Modifier.height(8.dp))
@@ -294,7 +269,7 @@ fun HomePager(onOpenFeatures: () -> Unit, onOpenModuleHealth: () -> Unit) {
                     },
                     value = enabledCount.toString(),
                     label = "已启用功能",
-                    onClick = onOpenFeatures,
+                    onClick = onOpenEnabledFeatures,
                 )
                 CountCard(
                     modifier = Modifier.weight(1f),
