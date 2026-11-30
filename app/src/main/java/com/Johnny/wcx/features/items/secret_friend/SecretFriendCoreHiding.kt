@@ -13,6 +13,7 @@ import com.Johnny.wcx.features.api.ui.WeStartActivityApi
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.features.items.contacts.hidecontacts.injectCondition
+import com.Johnny.wcx.features.items.contacts.hidecontacts.looksLikeConversationSearchQuery
 import com.Johnny.wcx.features.items.contacts.hidecontacts.rewriteWrapperSql
 import com.Johnny.wcx.features.items.contacts.hidecontacts.toSqlList
 import com.Johnny.wcx.preferences.WePrefs
@@ -113,6 +114,7 @@ object HideConversations : SwitchFeature(), IResolveDex,
     private fun rewriteConversationSql(sql: String, secrets: Set<String>): String? {
         if (secrets.isEmpty()) return null
         val lower = sql.lowercase()
+        if (looksLikeConversationSearchQuery(lower)) return rewriteWrapperSql(sql, secrets)
         if (!lower.contains("from rconversation")) return null
         if (lower.contains("username =") || lower.contains("username=") || lower.contains("rowid =")) return null
         if (lower.contains("rconversation.username not in")) return null
@@ -122,10 +124,9 @@ object HideConversations : SwitchFeature(), IResolveDex,
     /** 主页会话列表、未读数等 wrapper 查询按密友名单过滤；其余 SQL 原样放行。 */
     override fun onQuery(sql: String): String? {
         if (SecretFriendState.isTemporarilyShown()) return null
-        // 已被自己/同列规则注入过则跳过，避免重复包装
-        if (sql.contains("rconversation.username NOT IN", ignoreCase = true)) return null
         return rewriteConversationSql(sql, SecretFriendState.getWxIds())
-            ?: rewriteWrapperSql(sql, SecretFriendState.getWxIds())
+            ?: if (sql.contains("rconversation.username NOT IN", ignoreCase = true)) null
+            else rewriteWrapperSql(sql, SecretFriendState.getWxIds())
     }
 
     /** 密友会话行写入处置：原生删除会话行（delChatContact 语义，不删聊天记录）并刷新列表。 */

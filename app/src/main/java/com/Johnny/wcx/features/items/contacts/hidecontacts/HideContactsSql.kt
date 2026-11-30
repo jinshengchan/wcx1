@@ -46,8 +46,14 @@ private class SqlRule(
     val condition: (hidden: Set<String>) -> String,
 )
 
+private val conversationUsernameLike = Regex("""\b(?:rconversation\.)?username\s+like\s+\?""")
+private val conversationExactUsername = Regex("""\b(?:rconversation\.)?username\s*=""")
+
 private val WRAPPER_RULES = listOf(
     SqlRule("conversation-list", ::looksLikeConversationListQuery) {
+        "rconversation.username NOT IN (${it.toSqlList()})"
+    },
+    SqlRule("conversation-search", ::looksLikeConversationSearchQuery) {
         "rconversation.username NOT IN (${it.toSqlList()})"
     },
     // Qualify as rcontact.username: several of these queries are joins (e.g. "from rcontact,
@@ -181,7 +187,18 @@ internal fun rewriteWrapperSql(sql: String, hidden: Set<String>): String? {
 
     val lower = sql.lowercase()
     val rule = WRAPPER_RULES.firstOrNull { it.matches(lower) } ?: return null
-    return injectCondition(sql, rule.condition(hidden))
+    val condition = rule.condition(hidden)
+    val groupWhere = rule.name == "conversation-search"
+    if (groupWhere && sql.contains(condition)) return null
+    return injectCondition(sql, condition, groupWhere)
+}
+
+internal fun looksLikeConversationSearchQuery(lower: String): Boolean {
+    val prefix = "select * from rconversation where "
+    if (!lower.startsWith(prefix)) return false
+    val predicate = lower.substring(prefix.length)
+    return conversationUsernameLike.containsMatchIn(predicate) &&
+        !conversationExactUsername.containsMatchIn(predicate) && !predicate.contains("select ")
 }
 
 private fun looksLikeConversationListQuery(lower: String): Boolean {
@@ -230,13 +247,18 @@ private fun looksLikeContactSelectorQuery(lower: String): Boolean {
  * Callers must not use this on a query whose WHERE ends in a bare OR — see the 通讯录 contact-count
  * query, which ends in `or username = 'weixin'`.
  */
-internal fun injectCondition(sql: String, condition: String): String {
+internal fun injectCondition(sql: String, condition: String, groupWhere: Boolean = false): String {
+    val statementEnd = if (groupWhere && sql.trimEnd().endsWith(';')) sql.lastIndexOf(';') else sql.length
     val insertionPoint = listOf(" order by ", " group by ", " limit ")
         .map { sql.indexOf(it, ignoreCase = true) }
         .filter { it >= 0 }
-        .minOrNull() ?: sql.length
+        .minOrNull()?.coerceAtMost(statementEnd) ?: statementEnd
     val head = sql.substring(0, insertionPoint)
     val tail = sql.substring(insertionPoint)
+    if (groupWhere) {
+        val whereEnd = head.indexOf(" where ", ignoreCase = true) + " where ".length
+        return head.substring(0, whereEnd) + "$condition AND (" + head.substring(whereEnd).trim() + ")" + tail
+    }
     val connector = if (head.contains(" where ", ignoreCase = true)) " AND " else " WHERE "
     return "$head$connector$condition$tail"
 }

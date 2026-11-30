@@ -155,6 +155,8 @@ object CrashInfoCollector {
         return buildString {
             appendLine("Version Name: ${BuildConfig.VERSION_NAME}")
             appendLine("Version Code: ${BuildConfig.VERSION_CODE}")
+            appendLine("Commit Hash: ${BuildConfig.COMMIT_HASH.ifBlank { "unknown" }}")
+            appendLine("Build Time (UTC): ${java.time.Instant.ofEpochMilli(BuildConfig.BUILD_TIMESTAMP)}")
         }
     }
 

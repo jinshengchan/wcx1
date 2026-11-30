@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.GridView
 import android.widget.LinearLayout
+import android.widget.ListAdapter
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -172,7 +174,9 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
     private data class MenuItem(
         val name: String,
         val gridView: WeakReference<GridView>,
-        val indexInGrid: Int
+        val indexInGrid: Int,
+        val capturedAdapter: WeakReference<ListAdapter>,
+        val capturedListener: WeakReference<AdapterView.OnItemClickListener>?,
     ) {
         private fun currentItem(): Pair<GridView, View>? {
             val grid = gridView.get() ?: return null
@@ -186,11 +190,22 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
         fun click() {
             runCatching {
                 val (grid, item) = currentItem() ?: return
-                if (ChatToolbar.toolNameOf(item) != name) return
-                val id = grid.adapter?.getItemId(indexInGrid) ?: return
-                grid.performItemClick(item, indexInGrid, id)
+                if (!grid.isAttachedToWindow || ChatToolbar.toolNameOf(item) != name) return
+                dispatchNativeClick(grid, item)
             }
                 .onFailure { WeLogger.e(ChatToolbar.TAG, "触发工具项失败：$name", it) }
+        }
+
+        private fun dispatchNativeClick(grid: GridView, item: View) {
+            val adapter = grid.adapter ?: return
+            val id = adapter.getItemId(indexInGrid)
+            val listener = grid.onItemClickListener
+                ?: capturedListener?.get()?.takeIf { capturedAdapter.get() === adapter }
+            if (listener != null) {
+                listener.onItemClick(grid, item, indexInGrid, id)
+            } else if (!grid.performItemClick(item, indexInGrid, id) && item.parent === grid) {
+                item.performClick()
+            }
         }
 
         fun longClick() {
@@ -321,11 +336,14 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
                     val grids = collectGrids(appPanel)
                     val tools = grids.flatMap { grid ->
                         val adapter = grid.adapter ?: return@flatMap emptyList()
+                        val gridRef = WeakReference(grid)
+                        val adapterRef = WeakReference(adapter)
+                        val listenerRef = grid.onItemClickListener?.let { WeakReference(it) }
                         (0 until adapter.count).mapNotNull { index ->
                             val item = grid.getChildAt(index - grid.firstVisiblePosition)
                                 ?: runCatching { adapter.getView(index, null, grid) }.getOrNull()
                             val name = item?.let(::toolNameOf) ?: return@mapNotNull null
-                            name to MenuItem(name, WeakReference(grid), index)
+                            name to MenuItem(name, gridRef, index, adapterRef, listenerRef)
                         }
                     }
                     toolsState.value = tools
