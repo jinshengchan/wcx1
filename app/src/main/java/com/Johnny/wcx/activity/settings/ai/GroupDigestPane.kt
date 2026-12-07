@@ -327,7 +327,9 @@ private fun GroupDigestDetail(
                 Text("历史摘要", style = MaterialTheme.typography.titleSmall)
                 if (saved.digests.isEmpty()) WorkbenchStatus("暂无摘要")
             }
-            items(saved.digests.asReversed(), key = { it.id }) { digest -> DigestCard(digest, collapsible = true) }
+            items(saved.digests.asReversed(), key = { it.id }) { digest ->
+                DigestCard(context, account, saved.groupId, digest)
+            }
         }
     }
 }
@@ -378,8 +380,8 @@ private fun FrequencyChoice(current: Int, enabled: Boolean, choose: (Int) -> Uni
 }
 
 @Composable
-internal fun DigestCard(digest: GroupDigest, collapsible: Boolean = false) {
-    var expanded by remember(digest.id) { mutableStateOf(!collapsible) }
+internal fun DigestCard(context: Context, account: String, groupId: String, digest: GroupDigest) {
+    var expanded by remember(digest.id) { mutableStateOf(false) }
     val content: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(digest.headline, style = MaterialTheme.typography.titleSmall)
@@ -398,15 +400,19 @@ internal fun DigestCard(digest: GroupDigest, collapsible: Boolean = false) {
                     Text("当时的工作进度", style = MaterialTheme.typography.labelLarge)
                     Text(it.displayText())
                 }
+                val shareText = remember(digest) { buildString {
+                    if (digest.points.isNotEmpty()) appendLine("要点").appendLine(digest.points.joinToString("\n") { "• $it" })
+                    if (digest.todos.isNotEmpty()) appendLine("待办").appendLine(digest.todos.joinToString("\n") { "• $it" })
+                    digest.workProgress?.let { appendLine("当时的工作进度").appendLine(it.displayText()) }
+                }.ifBlank { digest.headline } }
+                AiShareImageButton(context, account, digest.headline, shareText, timeLabel(digest.createdAt)) {
+                    com.Johnny.wcx.ai.AiAssistantTools.visible(groupId)
+                }
             }
             if (digest.sampled) WorkbenchStatus("消息较多，本条摘要按最近的部分消息生成。")
         }
     }
-    if (collapsible) {
-        OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) { content() }
-    } else {
-        OutlinedCard(Modifier.fillMaxWidth()) { content() }
-    }
+    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) { content() }
 }
 
 internal fun intervalLabel(minutes: Int): String = when {

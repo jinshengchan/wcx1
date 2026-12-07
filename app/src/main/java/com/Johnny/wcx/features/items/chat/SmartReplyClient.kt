@@ -1,20 +1,26 @@
 package com.Johnny.wcx.features.items.chat
 
+import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiWireProtocol
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -98,6 +104,21 @@ internal object SmartReplyClient {
             else -> path
         }
         return url.newBuilder().encodedPath(base + if (models) "/models" else "/chat/completions").build()
+    }
+
+    suspend fun requestReply(provider: ReplyProfiles.Provider, messages: List<Pair<String, String>>, owner: Owner): String {
+        val protocol = provider.protocol
+        val body = if (protocol == AiWireProtocol.CHAT) buildJsonObject {
+            put("model", provider.model)
+            put("stream", false)
+            put("messages", JsonArray(messages.map { (role, content) -> buildJsonObject {
+                put("role", role); put("content", content)
+            } }))
+        } else protocol.body(provider.model, messages.map { (role, content) -> AiConfig.ChatMessage(role, content) }, null, null, null)
+        val endpoint = protocol.endpoint(provider.url, provider.model)
+        val request = protocol.request(endpoint, provider.key)
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        return request(request, owner)
     }
 
     suspend fun request(
@@ -234,17 +255,19 @@ internal object SmartReplyClient {
 
     fun parseReplies(body: String, count: Int): List<String> {
         val choices = Json.parseToJsonElement(body).jsonObject["choices"]?.jsonArray.orEmpty()
-        return choices.flatMap { choice ->
-            val content = choice.jsonObject["message"]?.jsonObject?.get("content")
-                ?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val texts = choices.map { it.jsonObject["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty() }
+        return parseReplyTexts(texts, count)
+    }
+
+    fun parseReplyTexts(texts: List<String>, count: Int): List<String> =
+        texts.flatMap { text ->
+            val content = text.trim()
             val unwrapped = content.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
             val array = runCatching { Json.parseToJsonElement(unwrapped) as? JsonArray }.getOrNull()
             array?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: content.lines()
         }.map { it.trim().replace(Regex("^\\d+[.、)）]\\s*"), "").trim('"').trim() }
             .filter { it.isNotBlank() && !it.startsWith("```") }
             .distinct().take(count.coerceIn(1, 6))
-    }
-
     fun parseModelIds(body: String): List<String> =
         Json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty().mapNotNull {
             it.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)

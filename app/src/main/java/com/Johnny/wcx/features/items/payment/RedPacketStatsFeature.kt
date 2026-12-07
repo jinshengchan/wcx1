@@ -12,15 +12,15 @@ import com.Johnny.wcx.utils.WeLogger
  *
  * 主开关以 @Feature name 为 SP 键（工程惯例，同“自动抢红包”等）。
  * 关闭时不执行任何统计读写（由 [com.Johnny.wcx.features.items.payment.stats.RedPacketStatsManager.isEnabled]
- * 在抢红包成功回调处短路）。
+ * 在抢红包结果回调处短路）。
  *
- * 本功能无全局 hook：写入动作挂在 AutoOpenRedPackets 的抢红包成功回调内，
+ * 本功能无全局 hook：写入动作挂在 AutoOpenRedPackets 的抢红包结果处理内，
  * 点击开关行右侧详情图标可进入统计详情页。
  */
 @Feature(
     name = "抢红包金额统计",
     categories = ["红包与支付"],
-    description = "本地统计抢到的红包金额与数量，数据仅保存在本机",
+    description = "本地统计抢到的金额、数量与未抢到记录",
 )
 object RedPacketStatsFeature : ClickableFeature() {
 

@@ -148,7 +148,8 @@ internal object AiSuggestEngine {
                         if (result.toolCalls.isNotEmpty()) return@withTimeoutOrNull Suggestion(error = REPLY_FORMAT_ERROR)
                         return@withTimeoutOrNull parse(result.text.orEmpty(), access.recordFriendEvents, manual)
                     }
-                    messages += AiConfig.ChatMessage("assistant", result.text, toolCalls = result.toolCalls)
+                    messages += AiConfig.ChatMessage("assistant", result.text, toolCalls = result.toolCalls,
+                        providerOutput = result.providerOutput)
                     for (call in result.toolCalls) {
                         if (!current()) return@withTimeoutOrNull changed
                         val output = if (toolCount++ >= MAX_TOOL_CALLS) "本轮工具预算已用完。" else when (call.name) {

@@ -1,15 +1,15 @@
 package com.Johnny.wcx.features.items.payment.stats
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
  * 本地抢红包统计记录（仅本机保存，不上传）。
  *
- * 字段与需求一一对应：时间、发送人、会话名、金额、红包类型。
- * 金额<=0 的记录在写入前由 [RedPacketStatsManager] 过滤，不入库。
+ * 旧记录没有红包 ID，保留原有数据。新记录按领取账号和红包 ID 去重。
  */
-@Entity(tableName = "red_packet_records")
+@Entity(tableName = "red_packet_records", indices = [Index(value = ["accountId", "sendId"], unique = true)])
 data class RedPacketRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     /** 抢到红包的时间（毫秒时间戳）。 */
@@ -22,4 +22,7 @@ data class RedPacketRecordEntity(
     val money: Double,
     /** 红包类型展示文本（普通红包/拼手气红包等）。 */
     val msgType: String,
+    val accountId: String? = null,
+    val sendId: String? = null,
+    val missedReason: String? = null,
 )

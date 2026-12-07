@@ -186,7 +186,7 @@ private fun GroupDigestHistory(context: Context, account: String, id: String) {
         else -> Column(Modifier.heightIn(max = 480.dp)) {
             if (saved.workGroup) WorkGroupReportButton(context, account, saved)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(saved.digests.asReversed(), key = { it.id }) { DigestCard(it, collapsible = true) }
+                items(saved.digests.asReversed(), key = { it.id }) { DigestCard(context, account, id, it) }
             }
         }
     }

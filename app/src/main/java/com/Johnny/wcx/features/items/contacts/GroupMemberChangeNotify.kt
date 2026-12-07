@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -69,6 +70,34 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
     private var leaveTemplate by WePrefs.prefOption("group_notify_leave_tpl", "【群动态】{nickname} 退出了 {group}")
     private var kickTemplate by WePrefs.prefOption("group_notify_kick_tpl", "【群动态】{nickname} 被移出了 {group}")
 
+    private fun groupKey(account: String, group: String, suffix: String) = "group_notify:$account:$group:$suffix"
+
+    internal fun enabledFor(account: String, group: String) =
+        WePrefs.getBoolOrDef(groupKey(account, group, "enabled"), true)
+
+    internal fun setGroupEnabled(account: String, group: String, enabled: Boolean) =
+        WePrefs.putBool(groupKey(account, group, "enabled"), enabled)
+
+    internal fun noticeTemplates(account: String, group: String): List<String> = listOf(
+        WePrefs.getStringOrDef(groupKey(account, group, "join"), joinTemplate),
+        WePrefs.getStringOrDef(groupKey(account, group, "leave"), leaveTemplate),
+        WePrefs.getStringOrDef(groupKey(account, group, "kick"), kickTemplate),
+    )
+
+    internal fun customFor(account: String, group: String) =
+        WePrefs.containsKey(groupKey(account, group, "join"))
+
+    internal fun delayFor(account: String, group: String) =
+        WePrefs.getIntOrDef(groupKey(account, group, "delay"), 0).coerceIn(0, 10)
+
+    internal fun setGroupTemplates(account: String, group: String, templates: List<String>?, delaySeconds: Int) {
+        listOf("join", "leave", "kick").forEachIndexed { index, kind ->
+            val key = groupKey(account, group, kind)
+            if (templates == null) WePrefs.remove(key) else WePrefs.putString(key, templates[index])
+        }
+        WePrefs.putInt(groupKey(account, group, "delay"), if (templates == null) 0 else delaySeconds)
+    }
+
     private val sendGate = Semaphore(2)
 
     private var scope: CoroutineScope? = null
@@ -101,7 +130,7 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
 
         val talker = values.getAsString("talker") ?: return
         val account = WeApi.selfWxId
-        if (!freshGroupMessage(values) || !groupAutomationAllowed(account, talker)) return
+        if (!freshGroupMessage(values) || !groupAutomationAllowed(account, talker) || !enabledFor(account, talker)) return
 
         val event = GroupSystemMsgParser.parse(values.getAsString("content")) ?: return
         if (event.targets.isEmpty()) return
@@ -112,16 +141,14 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
             ?: return
         if (!markHandled("$account|$talker|$msgSvrId|${event.kind}|${event.displayNames}")) return
 
-        val templateSnapshot = when (event.kind) {
-            GroupSystemEventKind.JOIN -> joinTemplate
-            GroupSystemEventKind.LEAVE -> leaveTemplate
-            GroupSystemEventKind.KICK -> kickTemplate
-        }
+        val templateSnapshot = noticeTemplates(account, talker)[event.kind.ordinal]
         if (templateSnapshot.isBlank()) return
+        val delaySeconds = delayFor(account, talker)
 
         currentScope.launch {
             try {
                 withTimeoutOrNull(SEND_TIMEOUT_MS) {
+                    if (delaySeconds != 0) delay(delaySeconds * 1000L)
                     val groupName = runCatching { WeDatabaseApi.getDisplayName(talker) }
                         .getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -141,7 +168,8 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
 
                     for (target in targets) {
                         val ok = sendGate.withPermit {
-                            if (!isActive || !groupAutomationAllowed(account, talker) || !groupAutomationAllowed(account, target)) {
+                            if (!isActive || !enabledFor(account, talker) || !groupAutomationAllowed(account, talker) ||
+                                !groupAutomationAllowed(account, target)) {
                                 null
                             } else WeMessageApi.sendText(target, text)
                         } ?: continue

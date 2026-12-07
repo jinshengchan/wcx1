@@ -167,7 +167,7 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
         if (isSend != 0) return
 
         val content = values.getAsString("content") ?: return
-        val keywords = parseKeywords()
+        val keywords = parseKeywords(groupWords(account, talker) ?: keywordsRaw)
         if (keywords.isEmpty()) return
 
         val separator = content.indexOf(":\n")
@@ -301,6 +301,12 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
         }
     }
 
+    internal fun mayRemoveOrdinaryMember(group: String, account: String, sender: String): Boolean {
+        if (sender == account) return false
+        val role = resolveRole(group, account)
+        return (role == ROLE_OWNER || role == ROLE_ADMIN) && resolveRole(group, sender) == ROLE_MEMBER
+    }
+
     private fun acquireKickQuota(groupId: String): Boolean = synchronized(handledLock) {
         val now = System.currentTimeMillis()
         val limit = rateLimitPerMinute.coerceIn(1, 60)
@@ -324,8 +330,20 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
     }
 
     /** 逗号分隔（中英文逗号、分号、空格都支持） */
-    private fun parseKeywords(): List<String> =
-        keywordsRaw.split(',', '，', ';', '；', '\n')
+    internal fun groupEnabled(group: String) = group in whitelistGroups
+
+    internal fun globalWords() = keywordsRaw
+
+    internal fun groupWords(account: String, group: String) = WePrefs.getString("group_kick_words:$account:$group")
+
+    internal fun saveGroup(account: String, group: String, enabled: Boolean, words: String?) {
+        val key = "group_kick_words:$account:$group"
+        if (words == null) WePrefs.remove(key) else WePrefs.putString(key, words)
+        whitelistGroups = if (enabled) whitelistGroups + group else whitelistGroups - group
+    }
+
+    private fun parseKeywords(raw: String): List<String> =
+        raw.split(',', '，', ';', '；', '\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() && it.length <= 64 }
             .distinct()

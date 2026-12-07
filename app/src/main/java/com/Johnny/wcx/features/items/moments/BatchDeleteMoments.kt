@@ -243,8 +243,8 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
     private var cachedSnsDao: Any? = null
 
     /** 用 SnsInfoStorage 构造 DAO 实例（DAO 构造器只接受 storage）。 */
-    private fun resolveSnsDao(storage: Any): Any? {
-        cachedSnsDao?.let { return it }
+    private fun resolveSnsDao(storage: Any, cache: Boolean = true): Any? {
+        if (cache) cachedSnsDao?.let { return it }
         // 优先用委托自己解析出来的 Method 反查声明类（这条路径一定通）；
         // loadClass 只在两者都拿不到时兜底，且要兼容 descriptor / 点分两种写法。
         val cls = runCatching { methodSnsInfoById.method.declaringClass }.getOrNull()
@@ -288,7 +288,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             WeLogger.w(TAG, "构造 SnsInfo DAO 失败（${cls.name} <- ${storage.javaClass.name}）：${it.message}")
         }.getOrNull()
         if (dao != null) WeLogger.i(TAG, "SnsInfo DAO 已就绪：${cls.name}")
-        cachedSnsDao = dao
+        if (cache) cachedSnsDao = dao
         return dao
     }
 
@@ -744,8 +744,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
     }.getOrNull()
 
     /** 优先查朋友圈库，失败回退主库。 */
-    private fun querySns(sql: String, args: Array<String>?): android.database.Cursor? {
-        val db = resolveSnsDb()
+    private fun querySns(sql: String, args: Array<String>?, db: Any? = resolveSnsDb(), allowFallback: Boolean = true): android.database.Cursor? {
         if (db != null) {
             // 1) 标准 rawQuery
             val cur = runCatching {
@@ -766,6 +765,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             if (cur2 != null) return cur2
             WeLogger.w(TAG, "朋友圈库不可查询，回退主库：${db.javaClass.name}")
         }
+        if (!allowFallback) return null
         return runCatching {
             @Suppress("UNCHECKED_CAST")
             WeDatabaseApi.rawQuery(sql, args as Array<Any>?)
@@ -887,14 +887,26 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
      *
      * 依赖列：snsId / userName / createTime / type / content（缺列时降级跳过）。
      */
-    fun loadMyMoments(options: DeleteOptions = DeleteOptions()): List<MomentItem> {
+    fun loadMyMoments(options: DeleteOptions = DeleteOptions()): List<MomentItem> = loadOwnMoments(null)
+
+    internal fun loadMyMomentsForExport(sinceSeconds: Long): List<MomentItem> = loadOwnMoments(sinceSeconds)
+
+    private fun loadOwnMoments(exportSince: Long?): List<MomentItem> {
         val self = WeApi.selfWxId
         if (self.isNullOrEmpty()) {
             WeLogger.w(TAG, "selfWxId 为空，无法枚举朋友圈")
             return emptyList()
         }
 
-        val cols = snsInfoColumns()
+        val exporting = exportSince != null
+        val storageObj = runCatching { resolveSnsInfoStorage() }.getOrNull()
+        val exportDb = if (exporting) storageObj?.let { findDbIn(it, 0) } else null
+        if (exporting && exportDb == null) error("无法读取当前账号的朋友圈数据库")
+        val cols = if (exportDb == null) snsInfoColumns() else {
+            querySns("SELECT * FROM SnsInfo LIMIT 0", null, exportDb, allowFallback = false)
+                ?.use { it.columnNames.toSet() }.orEmpty()
+        }
+        if (exporting) check("userName" in cols && "createTime" in cols) { "当前微信版本无法确认朋友圈归属" }
         if (cols.isEmpty()) return emptyList()
 
         val hasUser = "userName" in cols
@@ -908,22 +920,25 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             append(" WHERE ")
             if (hasUser) append("userName = ?")
             else append("1=1")
+            if (exporting) append(" AND createTime >= ?")
         }
 
         val sql = "SELECT snsId, createTime, type, content FROM SnsInfo$where ORDER BY createTime DESC"
-        val args = if (hasUser) arrayOf(self) else null
+        val args = if (exportSince != null) arrayOf(self, exportSince.toString()) else if (hasUser) arrayOf(self) else null
 
         // 详情页要的 localId、以及正文 ContentDesc，都得走 SnsInfo 对象；
         // SnsInfo 由 DAO（f2）按 snsId 查出来，DAO 用 storage 构造。
-        val storageObj = runCatching { resolveSnsInfoStorage() }.getOrNull()
-        val dao = storageObj?.let { resolveSnsDao(it) }
+        val dao = storageObj?.let { resolveSnsDao(it, cache = !exporting) }
+        val maxImages = if (exporting) Int.MAX_VALUE else 3
 
         val result = mutableListOf<MomentItem>()
         var sampleLogged = false
         var urlLogged = false
         var droppedLogged = false
         runCatching {
-            querySns(sql, args)?.use { c ->
+            val cursor = if (exportDb == null) querySns(sql, args) else querySns(sql, args, exportDb, allowFallback = false)
+            if (exporting && cursor == null) error("读取朋友圈失败")
+            cursor?.use { c ->
                 val iSnsId = c.getColumnIndex("snsId")
                 val iTime = c.getColumnIndex("createTime")
                 val iType = c.getColumnIndex("type")
@@ -931,6 +946,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                 if (iSnsId < 0 || iTime < 0) return@use
 
                 while (c.moveToNext()) {
+                    if (exporting) check(WeApi.selfWxId == self) { "微信账号已切换" }
                     val snsId = c.getLong(iSnsId)
                     if (snsId == 0L) continue
                     val createTime = c.getLong(iTime)
@@ -950,7 +966,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                             list.asSequence()
                                 .mapNotNull { pickMediaUrl2(it) }
                                 .distinct()
-                                .take(3)
+                                .take(maxImages)
                                 .toList()
                         }.getOrDefault(emptyList())
                     }.orEmpty()
@@ -958,7 +974,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                     // 注意 images 也可能来自 toString() 兜底，里面会混进小程序卡片图，
                     // 所以出口统一再过一遍 isMomentImageUrl，避免整片灰框。
                     val rawCandidates = if (images.isEmpty()) {
-                        runCatching { extractImageUrlsFromXml(rawXml) }.getOrDefault(emptyList())
+                        runCatching { extractImageUrlsFromXml(rawXml, maxImages) }.getOrDefault(emptyList())
                     } else images
                     // 小程序卡片的缩略图（wxappthumb）/公众号封面（mmbiz）也放进预览，
                     // 否则整屏都是「含 N 张图片/视频，暂无预览」灰字；真图（mmsns/视频号）
@@ -974,9 +990,9 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                         .sortedByDescending { url ->
                             url.contains("mmsns") || url.contains("snsvideodownload")
                         }
-                        .take(3)
+                        .take(maxImages)
                     val droppedUrls = rawCandidates.filter { url -> candidateUrls.none { it == url } }
-                    if (!droppedLogged && droppedUrls.isNotEmpty()) {
+                    if (!exporting && !droppedLogged && droppedUrls.isNotEmpty()) {
                         droppedLogged = true
                         WeLogger.i(
                             TAG,
@@ -984,7 +1000,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                                 droppedUrls.take(3).joinToString(" | ") { u -> u.take(140) },
                         )
                     }
-                    if (!sampleLogged) {
+                    if (!exporting && !sampleLogged) {
                         sampleLogged = true
                         WeLogger.i(
                             TAG,
@@ -995,7 +1011,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                     }
                     // 单独打印「第一条真正带图的」地址：样本那条很可能本来就纯文字，
                     // 只有这条才能看出真实图片地址长什么样。
-                    if (!urlLogged && finalImages.isNotEmpty()) {
+                    if (!exporting && !urlLogged && finalImages.isNotEmpty()) {
                         urlLogged = true
                         WeLogger.i(TAG, "首条图片地址：${finalImages.first().take(160)}")
                     }
@@ -1009,7 +1025,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                             yearMonth = formatYearMonth(createTime),
                             type = type,
                             kind = summarizeKind(rawXml),
-                            preview = summarizeText(rawXml, bodyText),
+                            preview = if (exporting) momentBody(rawXml, bodyText) else summarizeText(rawXml, bodyText),
                             localId = localId,
                             images = finalImages,
                             imageCount = imageCount,
@@ -1017,7 +1033,11 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                     )
                 }
             }
-        }.onFailure { WeLogger.e(TAG, "枚举朋友圈失败", it) }
+        }.onFailure {
+            if (exporting) throw it
+            WeLogger.e(TAG, "枚举朋友圈失败", it)
+        }
+        if (exporting) return result
 
         val statsLine = "共 ${result.size} 条：有正文 ${result.count { it.preview.isNotBlank() }}，" +
             "有图 ${result.count { it.images.isNotEmpty() }}" +
@@ -1095,14 +1115,18 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
     }
 
     private fun summarizeText(raw: String?, bodyText: String = ""): String {
+        val body = momentBody(raw, bodyText).replace(Regex("\\s+"), " ").trim()
+        return if (body.length > 60) body.take(60) + "…" else body
+    }
+
+    private fun momentBody(raw: String?, bodyText: String): String {
         val xml = raw ?: ""
-        val body = bodyText.ifBlank {
+        return bodyText.ifBlank {
             listOf("ContentDesc", "contentDesc", "title", "description")
                 .map { xmlTag(xml, it) }
                 .firstOrNull { it.isNotBlank() }
                 .orEmpty()
-        }.replace(Regex("\\s+"), " ").trim()
-        return if (body.length > 60) body.take(60) + "…" else body
+        }
     }
 
     /** 取 XML 里第一个 <tag>…</tag> 的文本（含 CDATA / 常见实体反转义）。 */

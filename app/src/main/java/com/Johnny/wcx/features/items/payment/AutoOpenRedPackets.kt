@@ -3,6 +3,7 @@ package com.Johnny.wcx.features.items.payment
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +24,7 @@ import dev.ujhhgtg.reflekt.utils.createInstance
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexMethod
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.WeDatabaseListenerApi
 import com.Johnny.wcx.features.api.core.WeMessageApi
@@ -44,7 +46,7 @@ import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.utils.strings.isGroupChatWxId
 import org.json.JSONObject
 import java.math.BigDecimal
-import java.util.concurrent.ConcurrentHashMap
+import java.util.IdentityHashMap
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -90,15 +92,16 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
         }
     }
 
-    private val currentRedPacketMap = ConcurrentHashMap<String, RedPacketInfo>()
+    private val packetLock = Any()
+    private val pendingPackets = mutableMapOf<PacketKey, RedPacketInfo>()
+    private val pendingRequests = IdentityHashMap<Any, RedPacketInfo>()
+    private val completedPackets = LruCache<PacketKey, Unit>(4096)
 
     private var packetNotif by WePrefs.prefOption("red_packet_notification", false)
     private var packetSelf by WePrefs.prefOption("red_packet_self", false)
     private var packetUseWhitelist by WePrefs.prefOption("red_packet_use_whitelist", false)
     private var packetWhitelist by WePrefs.prefOption("red_packet_whitelist", emptySet())
     private var packetBlacklist by WePrefs.prefOption("red_packet_blacklist", emptySet())
-    private var packetDelayCustom by WePrefs.prefOption("red_packet_delay_custom", "0")
-    private var packetDelayRandomRange by WePrefs.prefOption("red_packet_delay_random_range", "300")
     private var packetAutoReply by WePrefs.prefOption("red_packet_auto_reply", "")
 
     // ── 新增：私聊/群聊分离延迟配置 ─────────────────────────────────────────────────
@@ -111,14 +114,13 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
     // ── 极速模式 ──────────────────────────────────────────────────────────────────
     private var packetSpeedMode by WePrefs.prefOption("red_packet_speed_mode", false)
 
-    // ── 去重与重试 ────────────────────────────────────────────────────────────────
-    private val processedSendIds = ConcurrentHashMap.newKeySet<String>()
-    private val retryCountMap = ConcurrentHashMap<String, Int>()
     private const val MAX_RETRIES = 3
     private const val MIN_DELAY_MS = 100L // 内置最小延迟保护
 
-    private data class RedPacketInfo(
-        val sendId: String,
+    private data class PacketKey(val accountId: String, val sendId: String)
+
+    private class RedPacketInfo(
+        val key: PacketKey,
         val nativeUrl: String,
         val talker: String,
         val msgType: Int,
@@ -126,119 +128,76 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
         val headImg: String = "",
         val nickName: String = "",
         val isSelfSender: Boolean = false,
-    )
+        val notify: Boolean,
+        val reply: String,
+    ) {
+        val sendId: String get() = key.sendId
+        var receiveRetries = 0
+    }
 
     override fun onEnable() {
         WeDatabaseListenerApi.addListener(this)
 
         methodReceiveOnGYNetEnd.hookAfter {
-            val json = args[2] as? JSONObject ?: return@hookAfter
-            val sendId = json.optString("sendId")
-            val timingIdentifier = json.optString("timingIdentifier")
-
-            if (timingIdentifier.isNullOrEmpty() || sendId.isNullOrEmpty()) return@hookAfter
-
-            val info = currentRedPacketMap[sendId] ?: run {
-                WeLogger.e(TAG, "failed to find red packet in map (sendId=$sendId)")
+            val info = takeRequest(thisObject) ?: return@hookAfter
+            val json = (args[2] as? JSONObject)?.takeIf { it.matchesPacket(info.sendId) }
+            val status = json?.optInt("receiveStatus", -1)
+            if (status == 3 || status == 4) {
+                finishMissed(info, if (status == 3) "红包已过期" else "红包已被领完", completed = true)
                 return@hookAfter
             }
-
-            val retCode = json.optInt("retcode", -1)
-            if (retCode != 0) {
-                // 重试逻辑
-                val retries = retryCountMap.getOrDefault(sendId, 0)
-                if (retries < MAX_RETRIES) {
-                    retryCountMap[sendId] = retries + 1
-                    val retryDelay = Random.nextLong(200, 1000)
-                    WeLogger.w(TAG, "receive failed (retcode=$retCode), retry ${retries + 1}/$MAX_RETRIES after ${retryDelay}ms (sendId=$sendId)")
-                    thread(name = "RetryReceiveRedPacket") {
-                        Thread.sleep(retryDelay)
-                        try {
-                            val req = classReceiveLuckyMoney.clazz.createInstance(
-                                info.msgType, info.channelId, info.sendId, info.nativeUrl,
-                                1, "v1.0", info.talker
-                            )
-                            WeNetSceneApi.sendNetScene(req)
-                        } catch (e: Throwable) {
-                            WeLogger.e(TAG, "retry receive failed (sendId=$sendId)", e)
-                            currentRedPacketMap.remove(sendId)
-                            retryCountMap.remove(sendId)
-                            processedSendIds.remove(sendId)
-                        }
-                    }
+            val timingIdentifier = json?.optString("timingIdentifier").orEmpty()
+            if (responseFailed(args, json) || timingIdentifier.isBlank()) {
+                if (info.receiveRetries >= MAX_RETRIES) {
+                    finishMissed(info, "领取请求重试失败")
                 } else {
-                    WeLogger.e(TAG, "receive exhausted retries (sendId=$sendId)")
-                    currentRedPacketMap.remove(sendId)
-                    retryCountMap.remove(sendId)
-                    processedSendIds.remove(sendId)
+                    info.receiveRetries++
+                    sendReceiveRequest(info, Random.nextLong(200, 1000))
                 }
                 return@hookAfter
             }
 
-            WeLogger.i(TAG, "unpack request finished, sending open request ($sendId)")
-
             thread(name = "OpenRedPacketThread") {
-                try {
-                    val openReq = classOpenLuckyMoney.clazz.createInstance(
+                sendPacketRequest(info, "拆开红包请求失败") {
+                    classOpenLuckyMoney.clazz.createInstance(
                         info.msgType, info.channelId, info.sendId, info.nativeUrl,
                         info.headImg, info.nickName, info.talker,
                         "v1.0", timingIdentifier, ""
                     )
-                    WeNetSceneApi.sendNetScene(openReq)
-                } catch (e: Throwable) {
-                    WeLogger.e(TAG, "failed to send open request", e)
-                    currentRedPacketMap.remove(sendId)
-                    retryCountMap.remove(sendId)
-                    processedSendIds.remove(sendId)
                 }
             }
         }
 
         methodOpenOnGYNetEnd.hookAfter {
-            val json = args[2] as? JSONObject ?: return@hookAfter
-
-            val sendId = json.optString("sendId")
-            if (sendId.isNullOrEmpty()) return@hookAfter
-
-            val info = currentRedPacketMap.remove(sendId) ?: return@hookAfter
-            retryCountMap.remove(sendId)
-            processedSendIds.remove(sendId)
-
-            val retCode = json.optInt("retcode", -1)
-            if (retCode != 0) {
-                WeLogger.w(TAG, "failed to grab packet (retcode=$retCode, sendId=$sendId)")
+            val info = takeRequest(thisObject) ?: return@hookAfter
+            val json = (args[2] as? JSONObject)?.takeIf { it.matchesPacket(info.sendId) }
+            val status = json?.optInt("receiveStatus", -1)
+            if (status == 3 || status == 4) {
+                finishMissed(info, if (status == 3) "红包已过期" else "红包已被领完", completed = true)
+                return@hookAfter
+            }
+            if (responseFailed(args, json)) {
+                finishMissed(info, "拆开红包请求失败")
                 return@hookAfter
             }
 
-            val receiveStatus = json.optInt("receiveStatus", -1)
-            if (receiveStatus != 2) {
-                WeLogger.w(TAG, "missed the packet (recvStatus=$receiveStatus, sendId=$sendId)")
+            val amount = json?.optLong("amount", 0) ?: 0L
+            if (status != 2 || amount <= 0) {
+                finishMissed(info, "未取得实收金额")
                 return@hookAfter
             }
-
-            val amount = json.optInt("amount", 0)
-            if (amount <= 0) return@hookAfter
+            if (!finishPacket(info, completed = true)) return@hookAfter
 
             val displayAmount = amount / 100.0
-
-            // 抢红包金额统计：开关开启才写入（关闭时不执行任何读写）；
-            // 金额<=0/解析异常已在上方短路；任一异常仅记日志，绝不影响抢红包核心流程。
-            if (!info.isSelfSender && RedPacketStatsManager.isEnabled()) {
-                RedPacketStatsManager.addSuccessRecord(
-                    senderName = info.nickName,
-                    chatName = runCatching { WeDatabaseApi.getDisplayName(info.talker) }.getOrDefault(""),
-                    money = displayAmount,
-                    msgType = redPacketTypeLabel(info.msgType),
-                    timestamp = System.currentTimeMillis(),
-                )
-            }
+            recordStats(info, displayAmount)
+            if (info.key.accountId != WeApi.selfWxId) return@hookAfter
 
             // 自动回复：支持 $amount / $sender / $chat 三个占位符。
             //
             // 注意 Kotlin 字符串转义：字面的 "$amount" 必须写成 "\$amount"，
             // 写成 "\\$amount" 会被解析成「反斜杠 + amount 变量的值」，
             // 导致 replace 永远匹配不到用户填的占位符（历史 bug：回复内容原样带着 $amount 发出去）。
-            val reply = packetAutoReply
+            val reply = info.reply
             if (reply.isNotBlank() && !info.isSelfSender) {
                 val replyTalker = info.talker
                 val replyChatName = runCatching { WeDatabaseApi.getDisplayName(replyTalker) }.getOrDefault("")
@@ -255,6 +214,7 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
                             WeLogger.e(TAG, "red packet auto-reply skipped: send components not ready (talker=$replyTalker)")
                             return@thread
                         }
+                        if (!isEnabled || info.key.accountId != WeApi.selfWxId) return@thread
                         if (WeMessageApi.sendText(replyTalker, replyText)) {
                             WeLogger.i(TAG, "sent red packet auto-reply to $replyTalker")
                         } else {
@@ -271,17 +231,87 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
                 }
             }
 
-            if (!packetNotif) return@hookAfter
+            if (!info.notify) return@hookAfter
 
-            val displayName = WeDatabaseApi.getDisplayName(info.talker)
+            val displayName = runCatching { WeDatabaseApi.getDisplayName(info.talker) }.getOrDefault(info.talker)
             val isGroup = info.talker.isGroupChatWxId
             val sourceLabel = if (isGroup) "群组" else "私聊"
             showToast("抢到${sourceLabel}「${displayName}」中的红包 ¥${displayAmount}")
         }
     }
 
+    private fun responseFailed(args: Array<out Any?>, json: JSONObject?): Boolean =
+        json == null || json.optInt("retcode", -1) != 0 ||
+            args.take(2).any { it is Number && it.toInt() != 0 }
+
+    private fun JSONObject.matchesPacket(sendId: String): Boolean {
+        val callbackId = optString("sendId").ifBlank { optString("sendid") }
+        return callbackId.isBlank() || callbackId == sendId
+    }
+
+    private fun takeRequest(request: Any?): RedPacketInfo? = synchronized(packetLock) {
+        pendingRequests.remove(request)
+    }
+
+    private fun sendReceiveRequest(info: RedPacketInfo, delayMillis: Long) {
+        thread(name = "ReceiveRedPacketThread") {
+            if (delayMillis > 0) Thread.sleep(delayMillis)
+            sendPacketRequest(info, "领取请求发送失败") {
+                classReceiveLuckyMoney.clazz.createInstance(
+                    info.msgType, info.channelId, info.sendId, info.nativeUrl,
+                    1, "v1.0", info.talker,
+                )
+            }
+        }
+    }
+
+    private fun sendPacketRequest(info: RedPacketInfo, failure: String, createRequest: () -> Any) {
+        val request = runCatching(createRequest).onFailure {
+            WeLogger.e(TAG, "$failure (sendId=${info.sendId})", it)
+            finishMissed(info, failure)
+        }.getOrNull() ?: return
+        synchronized(packetLock) {
+            if (!isEnabled || pendingPackets[info.key] !== info) return
+            if (info.key.accountId != WeApi.selfWxId) {
+                pendingPackets.remove(info.key)
+                return
+            }
+            pendingRequests[request] = info
+        }
+        val enqueued = runCatching { WeNetSceneApi.enqueueNetScene(request) }.onFailure {
+            WeLogger.e(TAG, "$failure (sendId=${info.sendId})", it)
+        }.getOrDefault(false)
+        if (!enqueued && takeRequest(request) != null) finishMissed(info, failure)
+    }
+
+    private fun finishPacket(info: RedPacketInfo, completed: Boolean): Boolean = synchronized(packetLock) {
+        if (!pendingPackets.remove(info.key, info)) return@synchronized false
+        if (completed) completedPackets.put(info.key, Unit)
+        true
+    }
+
+    private fun finishMissed(info: RedPacketInfo, reason: String, completed: Boolean = false) {
+        if (!finishPacket(info, completed)) return
+        WeLogger.w(TAG, "$reason (sendId=${info.sendId})")
+        recordStats(info, 0.0, reason)
+    }
+
+    private fun recordStats(info: RedPacketInfo, amount: Double, missedReason: String? = null) {
+        if (info.isSelfSender || !RedPacketStatsManager.isEnabled()) return
+        RedPacketStatsManager.recordResult(
+            accountId = info.key.accountId,
+            sendId = info.sendId,
+            senderName = info.nickName,
+            chatName = runCatching { WeDatabaseApi.getDisplayName(info.talker) }.getOrDefault(""),
+            money = amount,
+            msgType = redPacketTypeLabel(info.msgType),
+            timestamp = System.currentTimeMillis(),
+            missedReason = missedReason,
+        )
+    }
+
     override fun onInsert(table: String, values: ContentValues) {
-        if (table != "message") return
+        if (table != "message" || !isEnabled) return
 
         val type = values.getAsInteger("type") ?: 0
         val isKnownRedPacket = MessageType.fromCode(type)?.isRedPacket ?: false
@@ -324,8 +354,6 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
     private fun handleRedPacket(values: ContentValues) {
         try {
             val msgInfo = MessageInfo.fromContentValues(values)
-            if (msgInfo.isSelfSender && !packetSelf) return
-
             val talker = msgInfo.talker
             val isInteropGroup = talker.endsWith("@im.chatroom")
             if (isInteropGroup) {
@@ -374,24 +402,23 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
             val headImg = extractXmlParam(xmlContent, "headimgurl")
             val nickName = extractXmlParam(xmlContent, "sendertitle")
 
-            if (sendId.isEmpty()) return
-            if (RedPacketAdvanced.keywordMode != RedPacketAdvanced.KeywordMode.OFF &&
-                RedPacketAdvanced.shouldSkipByKeyword(
-                    extractXmlParam(xmlContent, "wishing"),
-                    extractXmlParam(xmlContent, "title"),
-                )
-            ) return
+            if (sendId.isBlank()) return
+            val wishing = extractXmlParam(xmlContent, "wishing")
+            val title = extractXmlParam(xmlContent, "title")
+            if (RedPacketAdvanced.shouldSkipByKeyword(wishing, title)) return
 
-            // ── 去重：同一 sendId 只处理一次 ──────────────────────────────────────
-            if (!processedSendIds.add(sendId)) {
-                WeLogger.i(TAG, "skipping duplicate red packet (sendId=$sendId)")
-                return
+            val template = RedPacketSettings.resolveTemplate(talker)
+            if (msgInfo.isSelfSender && !(template?.grabSelf?.enabled ?: packetSelf)) return
+            if (template != null) {
+                val keywordText = wishing.ifBlank { title }
+                if (!template.grab.enabled || !template.isInActiveTime() ||
+                    !template.matchesKeyword(keywordText) ||
+                    (template.skipKeyword.enabled && template.skipKeyword.matches(keywordText))
+                ) return
             }
 
-            WeLogger.i(TAG, "detected red packet (sendId=$sendId)")
-
-            currentRedPacketMap[sendId] = RedPacketInfo(
-                sendId = sendId,
+            val info = RedPacketInfo(
+                key = PacketKey(WeApi.selfWxId, sendId),
                 nativeUrl = nativeUrl,
                 talker = talker,
                 msgType = msgType,
@@ -399,57 +426,32 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
                 headImg = headImg,
                 nickName = nickName,
                 isSelfSender = msgInfo.isSelfSender,
+                notify = template?.notification?.enabled ?: packetNotif,
+                reply = if (template == null) packetAutoReply else
+                    template.autoReply.text.takeIf { template.autoReply.enabled }.orEmpty(),
             )
 
-            // ── 延迟计算：私聊/群聊分离 + 极速模式 + 内置最小延迟保护 ─────────────
-            val delayTime = if (packetSpeedMode) {
-                WeLogger.i(TAG, "speed mode enabled, using min delay (${MIN_DELAY_MS}ms)")
-                MIN_DELAY_MS
-            } else {
-                val (minDelay, maxDelay) = if (isGroupChat) {
-                    (packetDelayMinGroup.toLongOrNull() ?: 300L) to (packetDelayMaxGroup.toLongOrNull() ?: 800L)
-                } else {
-                    (packetDelayMinPrivate.toLongOrNull() ?: 200L) to (packetDelayMaxPrivate.toLongOrNull() ?: 500L)
-                }
-                val safeMin = maxOf(minDelay, MIN_DELAY_MS)
-                val safeMax = maxOf(maxDelay, safeMin)
-                val delay = if (safeMax > safeMin) {
-                    Random.nextLong(safeMin, safeMax)
-                } else {
-                    safeMin
-                }
-                WeLogger.i(TAG, "delay: isGroup=$isGroupChat, min=$safeMin, max=$safeMax, chosen=$delay")
-                delay
+            val delayTime = template?.delayMillis()?.coerceAtLeast(MIN_DELAY_MS) ?: legacyDelayMillis(isGroupChat)
+            synchronized(packetLock) {
+                if (!isEnabled || completedPackets.get(info.key) != null || info.key in pendingPackets) return
+                pendingPackets[info.key] = info
             }
-
-            thread(name = "ReceiveRedPacketThread") {
-                try {
-                    if (delayTime > 0) {
-                        WeLogger.i(TAG, "started delaying for ${delayTime}ms (sendId=$sendId)")
-                        Thread.sleep(delayTime)
-                    }
-
-                    WeLogger.i(
-                        TAG,
-                        "delay ended, preparing to send receive request (sendId=$sendId)"
-                    )
-
-                    val req = classReceiveLuckyMoney.clazz.createInstance(
-                        msgType, channelId, sendId, nativeUrl, 1 /* inWay */, "v1.0" /* ver */, talker
-                    )
-
-                    WeNetSceneApi.sendNetScene(req)
-                    WeLogger.i(TAG, "sent receive request (sendId=$sendId)")
-                } catch (e: Throwable) {
-                    WeLogger.e(TAG, "failed to send receive request (sendId=$sendId)", e)
-                    currentRedPacketMap.remove(sendId)
-                    retryCountMap.remove(sendId)
-                    processedSendIds.remove(sendId)
-                }
-            }
+            sendReceiveRequest(info, delayTime)
         } catch (e: Throwable) {
             WeLogger.e(TAG, "failed to parse red packet data", e)
         }
+    }
+
+    private fun legacyDelayMillis(isGroupChat: Boolean): Long {
+        if (packetSpeedMode) return MIN_DELAY_MS
+        val (minDelay, maxDelay) = if (isGroupChat) {
+            (packetDelayMinGroup.toLongOrNull() ?: 300L) to (packetDelayMaxGroup.toLongOrNull() ?: 800L)
+        } else {
+            (packetDelayMinPrivate.toLongOrNull() ?: 200L) to (packetDelayMaxPrivate.toLongOrNull() ?: 500L)
+        }
+        val safeMin = maxOf(minDelay, MIN_DELAY_MS)
+        val safeMax = maxOf(maxDelay, safeMin)
+        return if (safeMax > safeMin) Random.nextLong(safeMin, safeMax) else safeMin
     }
 
     private fun extractXmlParam(xml: String, tag: String): String {
@@ -474,9 +476,10 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
 
     override fun onDisable() {
         WeDatabaseListenerApi.removeListener(this)
-        currentRedPacketMap.clear()
-        processedSendIds.clear()
-        retryCountMap.clear()
+        synchronized(packetLock) {
+            pendingPackets.clear()
+            pendingRequests.clear()
+        }
     }
 
     override fun onClick(context: ComponentActivity) {
@@ -514,6 +517,11 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
                 title = { Text("自动抢红包") },
                 text = {
                     DefaultColumn(Modifier.verticalScroll(rememberScrollState())) {
+                        ListItem(
+                            modifier = Modifier.clickable { RedPacketSettings.showTemplatesDialog(context) },
+                            headlineContent = { Text("红包规则模板") },
+                            supportingContent = { Text("新建模板并绑定群聊，全局名单和关键词仍生效") },
+                        )
                         ListItem(
                             modifier = Modifier.clickable { useWhitelist = !useWhitelist },
                             trailingContent = { Switch(checked = useWhitelist, onCheckedChange = { useWhitelist = it }) },

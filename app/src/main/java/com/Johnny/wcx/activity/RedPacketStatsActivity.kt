@@ -120,8 +120,10 @@ private fun SummaryCard(summary: RedPacketStatsManager.Summary) {
         ) {
             StatItem("累计总额", formatMoney(summary.totalAmount))
             StatItem("累计数量", "${summary.totalCount} 笔")
+            StatItem("累计未抢到", "${summary.totalMissedCount} 笔")
             StatItem("今日总额", formatMoney(summary.todayAmount))
             StatItem("今日数量", "${summary.todayCount} 笔")
+            StatItem("今日未抢到", "${summary.todayMissedCount} 笔")
             StatItem("本周总额", formatMoney(summary.weekAmount))
             StatItem("单个平均", formatMoney(summary.avgAmount))
         }
@@ -178,7 +180,7 @@ private fun RecordRow(record: RedPacketRecordEntity) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "¥${formatMoney(record.money)}",
+                    text = if (record.missedReason == null) "¥${formatMoney(record.money)}" else "未抢到",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -187,6 +189,7 @@ private fun RecordRow(record: RedPacketRecordEntity) {
                 text = "发送人：${record.senderName.ifBlank { "未知" }}　${record.msgType}",
                 fontSize = 13.sp,
             )
+            record.missedReason?.let { Text(text = it, fontSize = 13.sp) }
             Text(
                 text = formatTime(record.timestamp),
                 fontSize = 12.sp,

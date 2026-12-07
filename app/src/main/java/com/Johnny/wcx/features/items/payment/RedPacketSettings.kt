@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ import com.Johnny.wcx.utils.strings.isGroupChatWxId
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.Serializable
 import java.util.Calendar
+import java.util.UUID
 import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -135,11 +137,16 @@ internal object RedPacketSettings {
     }
 
     @Serializable
+    private data class NamedTemplate(val name: String, val rules: RuleSet)
+
+    @Serializable
     private data class StoredConfig(
         val version: Int = CONFIG_VERSION,
         val global: RuleSet = RuleSet(),
         val contacts: Map<String, RuleOverrides> = emptyMap(),
-        val groupMembers: Map<String, Map<String, RuleOverrides>> = emptyMap()
+        val groupMembers: Map<String, Map<String, RuleOverrides>> = emptyMap(),
+        val templates: Map<String, NamedTemplate> = emptyMap(),
+        val groupTemplates: Map<String, String> = emptyMap(),
     )
 
     @Serializable
@@ -177,6 +184,201 @@ internal object RedPacketSettings {
             rules = rules.apply(config.groupMembers[talker]?.get(sender))
         }
         return rules
+    }
+
+    fun resolveTemplate(talker: String): RuleSet? {
+        if (!talker.isGroupChatWxId) return null
+        val config = loadConfig()
+        return config.templates[config.groupTemplates[talker]]?.rules
+    }
+
+    fun showTemplatesDialog(context: Context) {
+        showComposeDialog(context) {
+            var config by remember { mutableStateOf(loadConfig()) }
+            var editingId by remember { mutableStateOf<String?>(null) }
+            var bindingGroup by remember { mutableStateOf<IWeContact?>(null) }
+            var choosingGroup by remember { mutableStateOf(false) }
+            val templateId = editingId
+            val group = bindingGroup
+
+            when {
+                templateId != null -> {
+                    TemplateEditor(
+                        initial = config.templates[templateId],
+                        onSave = { template ->
+                            updateConfig { it.copy(templates = it.templates + (templateId to template)) }
+                            config = loadConfig()
+                            editingId = null
+                        },
+                        onDelete = {
+                            updateConfig {
+                                it.copy(
+                                    templates = it.templates - templateId,
+                                    groupTemplates = it.groupTemplates.filterValues { id -> id != templateId },
+                                )
+                            }
+                            config = loadConfig()
+                            editingId = null
+                        },
+                        onBack = { editingId = null },
+                    )
+                }
+
+                group != null -> {
+                    AlertDialogContent(
+                        title = { Text(group.displayName.ifBlank { group.wxId }) },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
+                                    item {
+                                        RadioButtonWidget(
+                                            title = "沿用全局设置",
+                                            iconPlaceholder = false,
+                                            selected = group.wxId !in config.groupTemplates,
+                                            onClick = {
+                                                updateConfig { it.copy(groupTemplates = it.groupTemplates - group.wxId) }
+                                                config = loadConfig()
+                                                bindingGroup = null
+                                            },
+                                        )
+                                    }
+                                    config.templates.forEach { (id, template) ->
+                                        item(key = id) {
+                                            RadioButtonWidget(
+                                                title = template.name,
+                                                iconPlaceholder = false,
+                                                selected = config.groupTemplates[group.wxId] == id,
+                                                onClick = {
+                                                    updateConfig { it.copy(groupTemplates = it.groupTemplates + (group.wxId to id)) }
+                                                    config = loadConfig()
+                                                    bindingGroup = null
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = { TextButton({ bindingGroup = null }) { Text("返回") } },
+                    )
+                }
+
+                choosingGroup -> {
+                    val groups = remember { loadContacts().filter { it.wxId.isGroupChatWxId } }
+                    AutomationContactSettingsSelector(
+                        title = "绑定群聊",
+                        contacts = groups,
+                        selectionKey = config.groupTemplates,
+                        subtitle = { contact ->
+                            config.templates[config.groupTemplates[contact.wxId]]?.name ?: "沿用全局设置"
+                        },
+                        isConfigured = { it.wxId in config.groupTemplates },
+                        onDismiss = { choosingGroup = false },
+                        onOpen = { bindingGroup = it },
+                    )
+                }
+
+                else -> {
+                    AlertDialogContent(
+                        title = { Text("红包规则模板") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
+                                    item {
+                                        PaymentNavigationRow(
+                                            title = "新建模板",
+                                            description = "设置群聊专用的抢红包条件与成功后的操作",
+                                            onClick = { editingId = UUID.randomUUID().toString() },
+                                        )
+                                    }
+                                    item {
+                                        PaymentNavigationRow(
+                                            title = "绑定群聊",
+                                            description = "为群聊选择模板",
+                                            onClick = { choosingGroup = true },
+                                        )
+                                    }
+                                    config.templates.forEach { (id, template) ->
+                                        item(key = id) {
+                                            PaymentNavigationRow(
+                                                title = template.name,
+                                                description = "已绑定 ${config.groupTemplates.values.count { it == id }} 个群聊",
+                                                onClick = { editingId = id },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = { TextButton(onDismiss) { Text("关闭") } },
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun TemplateEditor(
+        initial: NamedTemplate?,
+        onSave: (NamedTemplate) -> Unit,
+        onDelete: () -> Unit,
+        onBack: () -> Unit,
+    ) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+        var draft by remember { mutableStateOf(initial?.rules ?: RuleSet()) }
+        var editText by remember { mutableStateOf<PaymentTextEditMode?>(null) }
+        var confirmDelete by remember { mutableStateOf(false) }
+        val validationError = validate(context, draft)
+        val editMode = editText
+        if (editMode != null) {
+            PaymentTextEditDialog(editMode, onClose = { editText = null })
+            return
+        }
+        if (confirmDelete) {
+            AlertDialogContent(
+                title = { Text("删除模板") },
+                text = { Text("绑定此模板的群聊将恢复使用全局设置。") },
+                confirmButton = { Button(onClick = onDelete) { Text("删除") } },
+                dismissButton = { TextButton({ confirmDelete = false }) { Text("取消") } },
+            )
+            return
+        }
+        AlertDialogContent(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+            title = { Text(if (initial == null) "新建模板" else "编辑模板") },
+            text = {
+                RuleSetEditor(
+                    rules = draft,
+                    overriddenKeys = null,
+                    parentLabel = "",
+                    onActivate = {},
+                    onReset = {},
+                    onChange = { _, updated -> draft = updated },
+                    validationError = validationError,
+                    onEditText = { editText = it },
+                    templateHeader = {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("模板名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (initial != null) {
+                            TextButton({ confirmDelete = true }) { Text("删除模板") }
+                        }
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = name.isNotBlank() && validationError == null,
+                    onClick = { onSave(NamedTemplate(name.trim(), draft)) },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onBack) { Text("返回") } },
+        )
     }
 
     fun showMainDialog(context: Context) {
@@ -483,7 +685,8 @@ internal object RedPacketSettings {
         onReset: (RuleKey) -> Unit,
         onChange: (RuleKey, RuleSet) -> Unit,
         validationError: String?,
-        onEditText: (PaymentTextEditMode) -> Unit
+        onEditText: (PaymentTextEditMode) -> Unit,
+        templateHeader: (@Composable () -> Unit)? = null,
     ) {
         val isGlobalEditor = overriddenKeys == null
 
@@ -495,11 +698,14 @@ internal object RedPacketSettings {
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
+            templateHeader?.invoke()
             SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
                 item(key = "grab") {
                     PaymentRuleRow(
-                        title = "默认抢红包",
-                        summary = if (isGlobalEditor && rules.grab.enabled) {
+                        title = if (templateHeader == null) "默认抢红包" else "按此模板抢红包",
+                        summary = if (templateHeader != null) {
+                            if (rules.grab.enabled) "在绑定此模板的群聊中抢红包" else "跳过绑定此模板的群聊"
+                        } else if (isGlobalEditor && rules.grab.enabled) {
                             "默认抢所有联系人, 分联系人设置可单独关闭"
                         } else if (isGlobalEditor) {
                             "默认不抢任何联系人, 分联系人设置可单独开启"
@@ -538,7 +744,7 @@ internal object RedPacketSettings {
                     )
                 }
 
-                item(key = "receive_mode") {
+                if (templateHeader == null) item(key = "receive_mode") {
                     PaymentModeRuleRow(
                         title = "领取方式",
                         summary = if (rules.receiveMode == ReceiveMode.NETWORK) {
@@ -552,7 +758,7 @@ internal object RedPacketSettings {
                         onReset = { onReset(RuleKey.RECEIVE_MODE) },
                     )
                 }
-                ReceiveMode.entries.forEach { mode ->
+                if (templateHeader == null) ReceiveMode.entries.forEach { mode ->
                     item(key = "receive_mode_${mode.name}") {
                         RadioButtonWidget(
                             iconPlaceholder = false,
@@ -658,6 +864,8 @@ internal object RedPacketSettings {
                                 rules.delay.baseMs.ifBlank { "0" },
                                 rules.delay.randomRangeMs.ifBlank { "0" },
                             )
+                        } else if (templateHeader != null) {
+                            "使用内置最短延迟"
                         } else {
                             "收到后立即抢红包"
                         },

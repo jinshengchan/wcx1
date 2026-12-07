@@ -1,5 +1,6 @@
 package com.Johnny.wcx.features.items.chat
 
+import com.Johnny.wcx.features.ai.AiWireProtocol
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.preferences.WePrefs.Companion.prefOption
 import kotlinx.serialization.json.*
@@ -8,7 +9,10 @@ import java.util.UUID
 /** One versioned preference write commits profiles and bindings together. Legacy keys are untouched. */
 internal object ReplyProfiles {
     enum class Mode { MANUAL, AUTO }
-    data class Provider(val id: String, val name: String, val url: String, val key: String, val model: String, val models: List<String> = emptyList())
+    data class Provider(val id: String, val name: String, val url: String, val key: String, val model: String,
+        val models: List<String> = emptyList(), val protocol: AiWireProtocol = AiWireProtocol.CHAT) {
+        val hasCredentials: Boolean get() = key.isNotBlank() || protocol == AiWireProtocol.OLLAMA
+    }
     data class State(val providers: List<Provider>, val manual: String, val auto: String, val damaged: Boolean = false,
         val manualModel: String = "", val autoModel: String = "")
     private var document by prefOption("ai_reply_profiles_v1", "")
@@ -35,8 +39,10 @@ internal object ReplyProfiles {
             val providers = obj["providers"]!!.jsonArray.map {
                 val p = it.jsonObject
                 fun field(k: String) = p[k]!!.jsonPrimitive.content
+                val protocol = p["protocol"]?.jsonPrimitive?.content?.let { id -> AiWireProtocol.entries.first { it.id == id } }
+                    ?: AiWireProtocol.CHAT
                 Provider(field("id"), field("name"), field("url"), field("key"), field("model"),
-                    p["models"]?.jsonArray?.map { it.jsonPrimitive.content }?.take(200).orEmpty())
+                    p["models"]?.jsonArray?.map { it.jsonPrimitive.content }?.take(200).orEmpty(), protocol)
             }
             val manual = obj["manual"]!!.jsonPrimitive.content
             val auto = obj["auto"]!!.jsonPrimitive.content
@@ -66,20 +72,22 @@ internal object ReplyProfiles {
         write(if (mode == Mode.MANUAL) state.copy(manual = id, manualModel = "") else state.copy(auto = id, autoModel = ""))
     }
 
-    @Synchronized fun save(id: String?, name: String, url: String, key: String, model: String, models: List<String>? = null) {
+    @Synchronized fun save(id: String?, name: String, url: String, key: String, model: String, models: List<String>? = null,
+        protocol: AiWireProtocol = AiWireProtocol.CHAT) {
         val state = read()
         require(!state.damaged) { "模型配置损坏，已停止修改" }
         require(name.isNotBlank() && name.length <= 40) { "配置名称需为 1–40 个字符" }
-        SmartReplyClient.endpoint(url)
         require(model.isNotBlank()) { "请填写模型名称" }
         require(key.none { it == '\r' || it == '\n' }) { "API Key 不能包含换行" }
+        val endpoint = protocol.endpoint(url, model)
+        if (key.isNotBlank() && !endpoint.isHttps) throw SmartReplyClient.Failure("使用 API Key 时请填写 HTTPS 地址")
         require(id == null || state.providers.any { it.id == id }) { "配置已变化，请重新打开" }
         require(id != null || state.providers.size < 8) { "最多保留 8 份配置" }
         val old = state.providers.firstOrNull { it.id == id }
-        val changedServer = old != null && (old.url != url.trim() || old.key != key.trim())
+        val changedServer = old != null && (old.url != url.trim() || old.key != key.trim() || old.protocol != protocol)
         val available = (models ?: if (changedServer) emptyList() else old?.models.orEmpty())
             .map(String::trim).filter(String::isNotEmpty).distinct().take(200)
-        val p = Provider(id ?: UUID.randomUUID().toString(), name.trim(), url.trim(), key.trim(), model.trim(), available)
+        val p = Provider(id ?: UUID.randomUUID().toString(), name.trim(), url.trim(), key.trim(), model.trim(), available, protocol)
         write(state.copy(providers = if (id == null) state.providers + p else state.providers.map { if (it.id == id) p else it },
             manualModel = if (changedServer && state.manual == id) "" else state.manualModel,
             autoModel = if (changedServer && state.auto == id) "" else state.autoModel))
@@ -118,6 +126,7 @@ internal object ReplyProfiles {
                 state.providers.forEach { p -> addJsonObject {
                     put("id", p.id); put("name", p.name); put("url", p.url)
                     put("key", p.key); put("model", p.model)
+                    put("protocol", p.protocol.id)
                     putJsonArray("models") { p.models.forEach { add(JsonPrimitive(it)) } }
                 } }
             }

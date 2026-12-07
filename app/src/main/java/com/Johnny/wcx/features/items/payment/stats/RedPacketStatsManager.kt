@@ -1,6 +1,5 @@
 package com.Johnny.wcx.features.items.payment.stats
 
-import android.content.Context
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
@@ -40,32 +39,30 @@ object RedPacketStatsManager {
     fun isEnabled(): Boolean =
         runCatching { WePrefs.getBoolOrFalse(ENABLED_KEY) }.getOrDefault(false)
 
-    /**
-     * 抢到红包成功后写入一条记录（非阻塞，内部切 IO 线程）。
-     * [money] 为元；金额 <= 0 或异常直接跳过，不入库。
-     */
-    fun addSuccessRecord(
+    fun recordResult(
+        accountId: String,
+        sendId: String,
         senderName: String?,
         chatName: String?,
         money: Double,
         msgType: String,
         timestamp: Long,
+        missedReason: String? = null,
     ) {
-        if (money <= 0) return
-
-        val db = runCatching { RedPacketStatsDatabase.get(HostInfo.application) }
-            .onFailure { WeLogger.e(TAG, "failed to open stats database", it) }
-            .getOrNull() ?: return
+        if (accountId.isBlank() || sendId.isBlank() || !money.isFinite() || (missedReason == null && money <= 0)) return
 
         ioScope.launch {
             runCatching {
-                db.dao().insert(
+                RedPacketStatsDatabase.get(HostInfo.application).dao().recordResult(
                     RedPacketRecordEntity(
                         timestamp = timestamp,
                         senderName = senderName.orEmpty(),
                         chatName = chatName.orEmpty(),
-                        money = money,
+                        money = if (missedReason == null) money else 0.0,
                         msgType = msgType,
+                        accountId = accountId,
+                        sendId = sendId,
+                        missedReason = missedReason,
                     )
                 )
             }.onFailure { WeLogger.e(TAG, "failed to insert red packet record", it) }
@@ -80,6 +77,8 @@ object RedPacketStatsManager {
         val todayAmount: Double = 0.0,
         val weekAmount: Double = 0.0,
         val avgAmount: Double = 0.0,
+        val totalMissedCount: Long = 0L,
+        val todayMissedCount: Long = 0L,
     )
 
     suspend fun loadSummary(): Summary = withContext(Dispatchers.IO) {
@@ -96,6 +95,8 @@ object RedPacketStatsManager {
                 todayAmount = today.total,
                 weekAmount = week.total,
                 avgAmount = if (total.count > 0) total.total / total.count else 0.0,
+                totalMissedCount = total.missedCount,
+                todayMissedCount = today.missedCount,
             )
         }.onFailure { WeLogger.e(TAG, "failed to load stats summary", it) }
             .getOrDefault(Summary())
@@ -133,6 +134,7 @@ object RedPacketStatsManager {
                 appendLine("抢红包金额统计导出")
                 appendLine("导出时间：${formatTime(now)}")
                 appendLine("累计：${total.count} 笔，总额 ¥${formatMoney(total.total)}")
+                appendLine("未抢到：${total.missedCount} 笔")
                 appendLine("平均：¥${formatMoney(if (total.count > 0) total.total / total.count else 0.0)}")
                 appendLine("----------------------------------------")
                 if (records.isEmpty()) {
@@ -142,7 +144,8 @@ object RedPacketStatsManager {
                         appendLine(
                             "${formatTime(record.timestamp)} | " +
                                 "${record.senderName} | ${record.chatName} | " +
-                                "¥${formatMoney(record.money)} | ${record.msgType}"
+                                "${record.missedReason?.let { "未抢到（$it）" } ?: "¥${formatMoney(record.money)}"} | " +
+                                record.msgType
                         )
                     }
                 }

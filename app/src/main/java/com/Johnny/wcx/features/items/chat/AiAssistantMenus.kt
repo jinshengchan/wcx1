@@ -1,5 +1,7 @@
 package com.Johnny.wcx.features.items.chat
 
+import com.Johnny.wcx.activity.settings.ai.AiShareImageButton
+
 import android.content.Context
 import com.tencent.mm.pluginsdk.ui.chat.ChatFooter
 import androidx.compose.foundation.layout.Arrangement
@@ -264,7 +266,12 @@ internal fun showAiTool(
                     }
                     if (loading) Text("正在生成…")
                     if (errorMessage.isNotBlank()) Text(errorMessage)
-                    if (result.isNotBlank()) Text(result)
+                    if (result.isNotBlank()) {
+                        Text(result)
+                        AiShareImageButton(context, selection.account, tool.title, result) {
+                            talker == null || AiAssistantTools.visible(talker)
+                        }
+                    }
                     comment?.let { generated ->
                         generated.references?.let {
                             Text("参考档案  记忆 ${it.memories} · 标签 ${it.tags} · 事件 ${it.events}")
@@ -281,6 +288,9 @@ internal fun showAiTool(
                                     copiedIndex = index
                                 }
                             }) { Text(if (copiedIndex == index) "已复制" else "复制这条") }
+                        }
+                        AiShareImageButton(context, selection.account, tool.title, generated.replies.joinToString("\n\n")) {
+                            momentsPost?.author?.let(AiAssistantTools::visible) == true
                         }
                         generated.reasoning?.takeIf { AiReplySettings.read().effort != ReasoningEffort.OFF }?.let { reasoning ->
                             TextButton(onClick = { showReasoning = !showReasoning }) {

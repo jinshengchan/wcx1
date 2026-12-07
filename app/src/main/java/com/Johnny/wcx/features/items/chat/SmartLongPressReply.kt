@@ -42,6 +42,7 @@ import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Send
 import com.composables.icons.materialsymbols.outlined.Arrow_drop_down
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiWireProtocol
 import com.Johnny.wcx.features.api.core.WeMessageApi
 import com.Johnny.wcx.features.api.core.models.MessageInfo
 import com.Johnny.wcx.features.api.ui.WeChatMessageContextMenuApi
@@ -59,11 +60,6 @@ import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import okhttp3.Request
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Long-press text messages to generate suggestions; choosing one only fills the draft. */
 @Feature(
@@ -137,7 +133,7 @@ object SmartLongPressReply : ClickableFeature(),
         val input = WeakReference(findInput(chattingContext.activity.window.decorView))
         // Snapshot preferences and selected message before background work.
         val provider = ReplyProfiles.provider(ReplyProfiles.Mode.MANUAL)
-        val config = ReplyConfig(provider.url, provider.key, provider.model, count.coerceIn(1, 6),
+        val config = ReplyConfig(provider, count.coerceIn(1, 6),
             contextEnabled, contextCount.coerceIn(1, 20),
             if (styleIndex == 6) customStylePrompt.ifBlank { "自然得体的回复" }
             else stylePrompts[styleIndex.coerceIn(0, stylePrompts.lastIndex)])
@@ -245,20 +241,19 @@ object SmartLongPressReply : ClickableFeature(),
         }
     }
 
-    // ── AI 调用（OpenAI 兼容 chat/completions）────────────────────────────
-
     private data class GenerateResult(val replies: List<String>, val error: String?)
 
     private data class ReplyConfig(
-        val url: String, val key: String, val model: String, val count: Int,
+        val provider: ReplyProfiles.Provider, val count: Int,
         val contextOn: Boolean, val contextCount: Int, val style: String,
     )
     private data class SelectedMessage(val id: Long, val time: Long, val talker: String, val text: String)
 
     private suspend fun generateReplies(selected: SelectedMessage, config: ReplyConfig): GenerateResult {
+        val provider = config.provider
         if (selected.text.isBlank()) return GenerateResult(emptyList(), "消息内容为空")
-        if (config.key.isBlank()) return GenerateResult(emptyList(), "未配置 API Key")
-        if (config.model.isBlank()) return GenerateResult(emptyList(), "未配置模型")
+        if (!provider.hasCredentials) return GenerateResult(emptyList(), "未配置 API Key")
+        if (provider.model.isBlank()) return GenerateResult(emptyList(), "未配置模型")
         if (selected.text.length > 8000) return GenerateResult(emptyList(), "消息过长，请选择较短的文本消息")
         val systemPrompt = "你是微信聊天助手。根据最后一条消息生成 ${config.count} 条不同角度的备选回复。" +
             "仅输出 JSON 字符串数组，每个元素是一条可直接使用的简短回复，不要编号、解释或代码块。" +
@@ -267,34 +262,19 @@ object SmartLongPressReply : ClickableFeature(),
             if (config.contextOn) loadContext(selected, config.contextCount) else emptyList()
         }
 
-        val requestBody = buildJsonObject {
-            put("model", config.model)
-            put("messages", kotlinx.serialization.json.buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-                contextMessages.forEach { (role, content) ->
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", content)
-                    })
-                }
-                add(buildJsonObject {
-                    put("role", "user")
-                    put("content", selected.text)
-                })
-            })
-            put("stream", false)
-        }
-
         return try {
             if (!configuredEnabled) return GenerateResult(emptyList(), "功能已关闭")
-            val request = Request.Builder().url(SmartReplyClient.endpoint(config.url))
-                .header("Authorization", "Bearer ${config.key}")
-                .post(requestBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            val parsed = SmartReplyClient.parseReplies(SmartReplyClient.request(request), config.count)
+            if (ReplyProfiles.provider(ReplyProfiles.Mode.MANUAL) != provider) {
+                return GenerateResult(emptyList(), "模型配置已变化，请重新生成")
+            }
+            val messages = listOf("system" to systemPrompt) + contextMessages + ("user" to selected.text)
+            val result = SmartReplyClient.requestReply(provider, messages, SmartReplyClient.Owner.MANUAL)
+            val parsed = if (provider.protocol == AiWireProtocol.CHAT) SmartReplyClient.parseReplies(result, config.count)
+            else {
+                val reply = provider.protocol.parse(result)
+                if (reply.error != null) return GenerateResult(emptyList(), reply.error)
+                SmartReplyClient.parseReplyTexts(listOfNotNull(reply.text), config.count)
+            }
             GenerateResult(parsed, if (parsed.isEmpty()) "AI 未返回可用回复，请检查模型配置" else null)
         } catch (e: CancellationException) {
             throw e

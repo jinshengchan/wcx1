@@ -41,6 +41,7 @@ import com.Johnny.wcx.ai.AiFriendEvents
 import com.Johnny.wcx.ai.AiSuggestEngine
 import com.Johnny.wcx.ai.MessageRendering
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiWireProtocol
 import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.WeDatabaseListenerApi
@@ -66,15 +67,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import okhttp3.Request
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -648,12 +644,12 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
         )
     }
 
-    private data class ApiConfig(val url: String, val key: String, val model: String, val prompt: String,
+    private data class ApiConfig(val provider: ReplyProfiles.Provider, val prompt: String,
         val prefix: String, val context: Boolean)
 
     private fun config(): ApiConfig {
         val provider = ReplyProfiles.provider(ReplyProfiles.Mode.AUTO)
-        return ApiConfig(provider.url, provider.key, provider.model, systemPrompt, replyPrefix, contextEnabled)
+        return ApiConfig(provider, systemPrompt, replyPrefix, contextEnabled)
     }
 
     private fun fresh(msg: MessageInfo): Boolean {
@@ -725,7 +721,7 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
                 }
                 if (!legacy || !configuredEnabled || !tasks.markLegacy(ticket)) return@schedule
                 val cfg = config()
-                if (cfg.key.isBlank() || cfg.model.isBlank() || msg.actualContent.length > 8000) return@schedule
+                if (!cfg.provider.hasCredentials || cfg.provider.model.isBlank() || msg.actualContent.length > 8000) return@schedule
                 fun permitted(): Boolean = AiConfig.isMasterEnabled && tasks.current(ticket) && cfg == config() &&
                     (eventAccount.isNullOrBlank() || eventAccount == WeApi.selfWxId) &&
                     allowed(msg, !msg.isInGroupChat && WeDatabaseApi.getFriend(msg.sender) == null)
@@ -823,21 +819,11 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
     }
 
     private suspend fun callAI(cfg: ApiConfig, text: String, history: List<Pair<String, String>>): String {
-        val body = buildJsonObject {
-            put("model", cfg.model)
-            put("stream", false)
-            put("messages", kotlinx.serialization.json.buildJsonArray {
-                add(buildJsonObject { put("role", "system"); put("content", cfg.prompt) })
-                history.forEach { (role, content) ->
-                    add(buildJsonObject { put("role", role); put("content", content) })
-                }
-                add(buildJsonObject { put("role", "user"); put("content", text) })
-            })
-        }
-        val request = Request.Builder().url(SmartReplyClient.endpoint(cfg.url))
-            .header("Authorization", "Bearer ${cfg.key}")
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        return parseAIResponse(SmartReplyClient.request(request, SmartReplyClient.Owner.AUTO))
+        val messages = listOf("system" to cfg.prompt) + history + ("user" to text)
+        val response = SmartReplyClient.requestReply(cfg.provider, messages, SmartReplyClient.Owner.AUTO)
+        if (cfg.provider.protocol == AiWireProtocol.CHAT) return parseAIResponse(response)
+        val reply = cfg.provider.protocol.parse(response)
+        return reply.text.orEmpty().takeIf { reply.error == null }.orEmpty()
     }
 
     private fun addDebugLog(status: String) {

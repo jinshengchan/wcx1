@@ -202,6 +202,7 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
             Text("最新总结 · $date", style = MaterialTheme.typography.titleSmall)
             Text(timeLabel(entry.reportAt))
             Text(entry.text)
+            AiShareImageButton(context, account, "每日总结", entry.text, date)
             TextButton(onClick = { deleteReport(date, entry) }) { Text("删除总结") }
         }
         if (recentReports.size > 1) {
@@ -224,6 +225,7 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(timeLabel(entry.reportAt))
                     Text(entry.text)
+                    AiShareImageButton(context, account, "每日总结", entry.text, date)
                 }
             },
             confirmButton = { TextButton(onClick = { selectedDate = null }) { Text("关闭") } },
@@ -331,7 +333,10 @@ internal fun WorkGroupReportButton(context: Context, account: String, group: Gro
             onDismissRequest = { report = null },
             title = { Text("项目汇报") },
             text = {
-                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) { Text(text) }
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    Text(text)
+                    AiShareImageButton(context, account, "项目汇报", text)
+                }
             },
             dismissButton = { TextButton(onClick = { report = null }) { Text("关闭") } },
             confirmButton = {

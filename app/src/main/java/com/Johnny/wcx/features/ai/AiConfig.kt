@@ -27,7 +27,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Message types used by the business modules adapted from AARCNoa/zhiyou (GPL-3.0). */
@@ -69,6 +68,7 @@ internal object AiConfig {
         internal val endpoint: HttpUrl,
         internal val apiKey: String,
         internal val model: String,
+        internal val protocol: AiWireProtocol,
     )
 
     data class Selection(
@@ -79,7 +79,7 @@ internal object AiConfig {
         val endpointHost: String,
     )
 
-    data class ToolCall(val id: String, val name: String, val arguments: String)
+    data class ToolCall(val id: String, val name: String, val arguments: String, val providerPart: JsonObject? = null)
 
     data class ChatMessage(
         val role: String,
@@ -88,7 +88,12 @@ internal object AiConfig {
         val toolCallId: String? = null,
         val imageUrl: String? = null,
         val imageUrls: List<String> = emptyList(),
-    )
+        val providerOutput: List<JsonObject> = emptyList(),
+    ) {
+        fun dataImageUrls(): List<String> =
+            if (role == "user") (listOfNotNull(imageUrl) + imageUrls)
+                .filter { it.startsWith("data:image/jpeg;base64,") }.distinct().take(3) else emptyList()
+    }
 
     data class ChatResult(
         val text: String?,
@@ -98,6 +103,7 @@ internal object AiConfig {
         val reasoning: String? = null,
         val rejectedImageInput: Boolean = false,
         val rejectedToolInput: Boolean = false,
+        val providerOutput: List<JsonObject> = emptyList(),
     )
 
     internal fun account(): String? = runCatching { WeApi.selfWxId.takeIf { it.isNotBlank() } }.getOrNull()
@@ -134,10 +140,14 @@ internal object AiConfig {
     private fun resolve(purpose: Purpose, account: String): Binding? {
         val id = WePrefs.getStringOrDef(pref(account, purpose), "")
         val provider = ReplyProfiles.read().providers.firstOrNull { it.id == id } ?: return null
-        if (provider.key.isBlank() || provider.model.isBlank()) return null
-        val endpoint = runCatching { SmartReplyClient.endpoint(provider.url) }.getOrNull() ?: return null
-        val fingerprint = fingerprint(provider.id, endpoint.toString(), provider.model)
-        return Binding(fingerprint, account, purpose, provider.name, endpoint, provider.key, provider.model)
+        if (!provider.hasCredentials || provider.model.isBlank()) return null
+        val endpoint = runCatching { provider.protocol.endpoint(provider.url, provider.model) }.getOrNull() ?: return null
+        val fingerprint = if (provider.protocol == AiWireProtocol.CHAT) {
+            fingerprint(provider.id, endpoint.toString(), provider.model)
+        } else {
+            fingerprint(provider.id, endpoint.toString(), provider.model, provider.protocol.id)
+        }
+        return Binding(fingerprint, account, purpose, provider.name, endpoint, provider.key, provider.model, provider.protocol)
     }
 
     private fun fingerprint(vararg fields: String): String = MessageDigest.getInstance("SHA-256")
@@ -182,13 +192,19 @@ internal object AiConfig {
                 Purpose.FRIEND_SUGGEST, Purpose.FRIEND_AUTO_REPLY -> AiReplySettings.read()
                 else -> null
             }
-            val body = requestBody(selected.model, messages, tools, temperature, replyOptions, reasoningEffort)
+            val body = if (selected.protocol == AiWireProtocol.CHAT) {
+                requestBody(selected.model, messages, tools, temperature, replyOptions, reasoningEffort)
+            } else {
+                selected.protocol.body(selected.model, messages, tools, replyOptions?.temperature ?: temperature,
+                    replyOptions?.maxTokens?.takeIf { it > 0 })
+            }
             val hasImageInput = messages.any { it.dataImageUrls().isNotEmpty() }
             val hasToolInput = !tools.isNullOrEmpty() || messages.any { it.toolCallId != null || !it.toolCalls.isNullOrEmpty() }
             val response = compatibleRequest(selected, body, readTimeoutMs, hasImageInput, hasToolInput, canContinue)
             if (response == null) ChatResult(null, "请求授权、模型配置或微信账号已变更，请重新启动任务")
-            else if (!isCurrent(selected)) ChatResult(null, "模型配置或微信账号已变更，请重新启动任务")
-            else parseResponse(response)
+            else if (!isCurrent(selected) || !canContinue()) ChatResult(null, "模型配置或微信账号已变更，请重新启动任务")
+            else if (selected.protocol == AiWireProtocol.CHAT) parseResponse(response)
+            else selected.protocol.parse(response)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -208,10 +224,13 @@ internal object AiConfig {
         canContinue: () -> Boolean,
     ): String? {
         var body = initialBody
-        val requestBuilder = Request.Builder().url(binding.endpoint)
-            .header("Authorization", "Bearer ${binding.apiKey}")
+        val requestBuilder = binding.protocol.request(binding.endpoint, binding.apiKey)
         while (true) {
-            val sent = body.keys.intersect(compatibilityParameters)
+            val sent = body.keys.intersect(when (binding.protocol) {
+                AiWireProtocol.CHAT -> compatibilityParameters
+                AiWireProtocol.RESPONSES, AiWireProtocol.ANTHROPIC -> setOf("temperature")
+                else -> emptySet()
+            })
             val request = requestBuilder
                 .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
@@ -272,10 +291,6 @@ internal object AiConfig {
             }
         })
     }
-
-    private fun ChatMessage.dataImageUrls(): List<String> =
-        if (role == "user") (listOfNotNull(imageUrl) + imageUrls)
-            .filter { it.startsWith("data:image/jpeg;base64,") }.distinct().take(3) else emptyList()
 
     private fun ChatMessage.encodedContent(): JsonElement {
         val images = dataImageUrls()
