@@ -67,12 +67,12 @@ private val dexScanSemaphore = Semaphore(3)
 
 private sealed class ScanProgress {
     data class Start(val displayName: String) : ScanProgress()
-    data class Complete(val displayName: String) : ScanProgress()
+    data class Complete(val result: ScanResult.Success) : ScanProgress()
     data class Failed(val displayName: String, val error: Exception) : ScanProgress()
 }
 
 private sealed class ScanResult {
-    data class Success(val item: IResolveDex) : ScanResult()
+    data class Success(val displayName: String, val item: IResolveDex) : ScanResult()
     data class Failed(val displayName: String, val error: Exception) : ScanResult()
 }
 
@@ -102,9 +102,10 @@ fun DexResolver(
     fun updateProgress(progress: ScanProgress) {
         when (progress) {
             is ScanProgress.Complete -> {
-                scanResults[progress.displayName] = ScanResult.Success(progress.displayName)
+                val result = progress.result
+                scanResults[result.displayName] = result
                 completed = scanResults.size
-                currentTask = "已完成: ${progress.displayName}"
+                currentTask = "已完成: ${result.displayName}"
             }
 
             is ScanProgress.Failed -> {
@@ -129,8 +130,9 @@ fun DexResolver(
             item.resolveAllDex(dexKit)
 
             DexCacheManager.saveItemCache(item)
-            progressChannel.send(ScanProgress.Complete(displayName))
-            ScanResult.Success(item)
+            val result = ScanResult.Success(displayName, item)
+            progressChannel.send(ScanProgress.Complete(result))
+            result
         } catch (e: Exception) {
             WeLogger.e(TAG, "failed to scan: $displayName", e)
             progressChannel.send(ScanProgress.Failed(displayName, e))
