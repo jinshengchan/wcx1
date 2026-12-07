@@ -74,6 +74,8 @@ import com.Johnny.wcx.ui.utils.findViewsWhich
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.isDarkMode
+import com.Johnny.wcx.utils.android.getTopMostActivity
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.reflection.int
 import java.lang.reflect.Field
 import java.util.WeakHashMap
@@ -778,6 +780,22 @@ object FloatingChatHeader : ClickableFeature(), IResolveDex {
             ensureTipsGroupAttachListener(group)
         } ?: WeLogger.w(TAG, "ChatTipsBarGroup constructor hook target not found")
 
+        runOnUiThread {
+            if (!isActive || !configuredEnabled) return@runOnUiThread
+            val activity = getTopMostActivity() ?: return@runOnUiThread
+            runCatching {
+                val layout = FloatingChatFooter.findChatFooter(activity, visibleOnly = true)
+                    ?.findAncestorChattingUILayout()
+                if (layout != null) {
+                    ensureLayoutAttachListener(layout)
+                    scheduleReconcile(layout, RECONCILE_LAYOUT)
+                } else if (activity.javaClass.name == CONV_BOX_ACTIVITY_CLASS &&
+                    ConversationAggregation.folderIdFromIntent(activity.intent) != null
+                ) {
+                    applyConvBoxEdgeToEdge(activity)
+                }
+            }.onFailure { WeLogger.w(TAG, "Late floating header attach failed", it) }
+        }
     }
 
     private fun cacheAnimationGroupFields() {

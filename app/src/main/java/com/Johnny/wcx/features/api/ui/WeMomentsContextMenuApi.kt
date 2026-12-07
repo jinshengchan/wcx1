@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.view.ContextMenu
+import android.view.View
 import de.robv.android.xposed.XC_MethodHook
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.Modifiers
@@ -12,8 +13,11 @@ import com.Johnny.wcx.dexkit.dsl.DexMethodDelegate
 import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.core.ApiFeature
 import com.Johnny.wcx.features.core.Feature
+import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.reflection.BString
+import com.Johnny.wcx.utils.reflection.ClassLoaders
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.math.BigInteger
 
@@ -50,7 +54,14 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         val source: Any? = null
     )
 
-    private val methodOnCreateMenu by dexMethod {
+    private val methodOnCreateMenu by dexMethod(allowMultiple = true, allowFailure = true) {
+        matcher {
+            paramTypes("android.view.ContextMenu", "android.view.View", "android.view.ContextMenu\$ContextMenuInfo")
+            usingStrings("MicroMsg.TimelineOnCreateContextMenuListener")
+        }
+    }
+
+    private val methodOnCreateMenuLegacy by dexMethod(allowFailure = true) {
         searchPackages("com.tencent.mm.plugin.sns.ui.listener")
         matcher {
             usingStrings("onMMCreateContextMenu error")
@@ -133,9 +144,19 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        methodOnCreateMenu.method.hookAfter {
-            handleCreateMenu(this)
+        val cached = runCatching { methodOnCreateMenu.method }.getOrNull()
+        val resolved = (methodOnCreateMenu.candidateMethods() + listOfNotNull(cached))
+            .filter(::isCreateMenuMethod)
+        val legacy = runCatching { methodOnCreateMenuLegacy.method }.getOrNull()?.takeIf(::isCreateMenuMethod)
+        // Dex cache restores only the selected method, so recover the other 8.0.80 entries too.
+        val fallback = if (HostInfo.versionName == "8.0.80" || (resolved.isEmpty() && legacy == null)) {
+            findCreateMenuEntriesByReflection()
+        } else emptyList()
+        val createMethods = (resolved + listOfNotNull(legacy) + fallback).distinct()
+        for (method in createMethods) {
+            method.hookAfter { handleCreateMenu(this) }
         }
+        if (createMethods.isEmpty()) WeLogger.w(TAG, "Moments menu creation hook unavailable")
 
         methodOnItemSelected.method.hookAfter {
             handleSelectMenu(this)
@@ -145,6 +166,25 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         hookOptionalImproveSelect(methodImproveOnItemSelectedRegister3, "register3")
         hookOptionalImproveSelect(methodImproveMultiPhotoOnItemSelected, "multiPhoto")
     }
+
+    private fun isCreateMenuMethod(method: Method): Boolean =
+        !Modifier.isAbstract(method.modifiers) && !Modifier.isNative(method.modifiers) &&
+            method.parameterTypes.contentEquals(
+                arrayOf(ContextMenu::class.java, View::class.java, ContextMenu.ContextMenuInfo::class.java)
+            )
+
+    private fun findCreateMenuEntriesByReflection(): List<Method> =
+        listOf(
+            "com.tencent.mm.plugin.sns.ui.listener.j0",
+            "com.tencent.mm.plugin.sns.ui.listener.n",
+            "com.tencent.mm.plugin.sns.ui.listener.r",
+            "zk4.g1",
+            "zk4.k0",
+        ).flatMap { name ->
+            runCatching {
+                Class.forName(name, false, ClassLoaders.HOST).declaredMethods.filter(::isCreateMenuMethod)
+            }.getOrDefault(emptyList())
+        }
 
     private fun hookOptionalImproveSelect(target: DexMethodDelegate, label: String) {
         runCatching {
@@ -163,6 +203,7 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
 
         for (item in menuItems.values.flatten()) {
             try {
+                if (menu.findItem(item.id) != null) continue
                 if (context != null && !item.shouldShow(context, item.id)) continue
                 menu.reflekt()
                     .firstMethod {

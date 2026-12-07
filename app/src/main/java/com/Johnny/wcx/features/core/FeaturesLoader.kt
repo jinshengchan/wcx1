@@ -5,6 +5,8 @@ import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.cache.DexCacheManager
 import com.Johnny.wcx.features.api.ui.WeSettingsInjector
+import com.Johnny.wcx.features.items.chat.FloatingChatFooter
+import com.Johnny.wcx.features.items.chat.FloatingChatHeader
 import com.Johnny.wcx.ui.content.DexResolver
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.TargetProcesses
@@ -24,6 +26,16 @@ import kotlin.time.measureTime
 object FeaturesLoader {
 
     private const val TAG = "FeaturesLoader"
+
+    internal fun activateResolvedFeatures(items: List<IResolveDex>) {
+        if (!TargetProcesses.isInMain) return
+        for (feature in listOf(FloatingChatFooter, FloatingChatHeader)) {
+            if (items.any { it === feature } && !feature.isActive) {
+                runCatching { feature.startup() }
+                    .onFailure { WeLogger.e(TAG, "startup after DEX repair failed for ${feature.displayName}", it) }
+            }
+        }
+    }
 
     fun loadFeatures() {
         val allFeatures = FeaturesProvider.ALL_HOOK_ITEMS

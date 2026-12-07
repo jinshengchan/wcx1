@@ -5,6 +5,7 @@ import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.utils.crash.CrashLogsManager
 import com.Johnny.wcx.utils.crash.NativeCrashHandler
@@ -19,7 +20,7 @@ object NativeCrashInterceptor : SwitchFeature() {
             WeLogger.e(TAG, "failed to install native crash interceptor")
         }
 
-        checkPendingCrash()
+        runOnUiThread { if (isActive) checkPendingCrash() }
     }
 
     private fun checkPendingCrash() {
@@ -34,10 +35,10 @@ object NativeCrashInterceptor : SwitchFeature() {
                     TAG,
                     "pending native crash detected, will show dialog when Activity is ready"
                 )
-                showToast("检测到上次 Native 崩溃, 正在准备崩溃报告...")
                 CrashInterceptorUtils.startActivityPolling(TAG) {
-                    showPendingNativeCrashDialog()
+                    if (isActive) showPendingNativeCrashDialog()
                 }
+                showToast("检测到上次 Native 崩溃, 正在准备崩溃报告...")
             }
         }.onFailure { WeLogger.e(TAG, "failed to check for pending crash", it) }
     }

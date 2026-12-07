@@ -30,6 +30,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.findViewTreeSavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.Johnny.wcx.features.ai.AiConfig
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.activity.settings.ai.showAiOverview
@@ -41,6 +47,7 @@ import com.Johnny.wcx.ui.style.WxPalette
 import com.Johnny.wcx.ui.utils.InjectedUiTheme
 import com.Johnny.wcx.ui.utils.LifecycleOwnerProvider
 import com.Johnny.wcx.ui.utils.setLifecycleOwner
+import com.Johnny.wcx.utils.WeLogger
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
 import com.tencent.mm.ui.LauncherUI
@@ -51,6 +58,7 @@ import kotlin.math.roundToInt
 
 /** Launcher decor overlay, limited to the space immediately beside the search action. */
 internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
+    private const val TAG = "GroupDigestEntry"
     private const val ENTRY_KEY = "ai_workbench_home_group_entry"
     var entryEnabled: Boolean
         get() = WePrefs.getBoolOrDef(ENTRY_KEY, true)
@@ -82,10 +90,21 @@ internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
     override fun onActivityResumed(activity: Activity) {
         if (activity.javaClass.name != "com.tencent.mm.ui.LauncherUI") return
         if (host === activity && entry?.parent != null) return
+        runCatching { attach(activity) }.onFailure { error ->
+            WeLogger.e(TAG, "Failed to attach the AI overview entry", error)
+            runCatching { detach() }
+        }
+    }
+
+    private fun attach(activity: Activity) {
         detach()
         val decor = activity.window.decorView as? FrameLayout ?: return
+        val owner = LifecycleOwnerProvider.getOrCreate(activity)
+        if (decor.findViewTreeLifecycleOwner() == null) decor.setViewTreeLifecycleOwner(owner)
+        if (decor.findViewTreeViewModelStoreOwner() == null) decor.setViewTreeViewModelStoreOwner(owner)
+        if (decor.findViewTreeSavedStateRegistryOwner() == null) decor.setViewTreeSavedStateRegistryOwner(owner)
         val view = ComposeView(activity)
-        view.setLifecycleOwner(LifecycleOwnerProvider.getOrCreate(activity))
+        view.setLifecycleOwner(owner)
         view.isSaveEnabled = false
         view.visibility = View.GONE
         view.setContent {
@@ -150,9 +169,9 @@ internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
             topMargin = statusHeight + (toolbarHeight - size) / 2
             marginEnd = (96 * density).roundToInt()
         }
-        decor.addView(view, params)
         host = activity
         entry = view
+        decor.addView(view, params)
     }
 
     private fun isVisible(activity: Activity, decor: FrameLayout): Boolean =
@@ -161,9 +180,10 @@ internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
             HomeSidePanelFeature.isHomePageActive(activity)
 
     private fun detach() {
-        entry?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        val view = entry
         entry = null
         host = null
+        (view?.parent as? ViewGroup)?.removeView(view)
     }
 
     override fun onActivityPaused(activity: Activity) {

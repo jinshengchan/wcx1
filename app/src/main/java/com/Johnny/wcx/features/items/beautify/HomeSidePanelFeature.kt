@@ -64,6 +64,8 @@ import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import de.robv.android.xposed.XC_MethodHook
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.getTopMostActivity
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.hookBeforeDirectly
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.Serializable
@@ -508,6 +510,10 @@ object HomeSidePanelFeature : ClickableFeature() {
         }
         masterEnabled = true
         registerActivityCallbacks()
+        runOnUiThread {
+            val activity = getTopMostActivity() ?: return@runOnUiThread
+            if (masterEnabled && sidePanelMode != 2) activityCallbacks.onActivityResumed(activity)
+        }
     }
 
     override fun onDisable() {

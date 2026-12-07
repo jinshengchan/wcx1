@@ -29,6 +29,8 @@ import com.Johnny.wcx.ui.content.DefaultColumn
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.getTopMostActivity
+import com.Johnny.wcx.utils.android.runOnUiThread
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
@@ -143,6 +145,15 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
             applySideMargins(footer)
             logLayout(footer, "layout/attach/resume")
         }
+        runOnUiThread {
+            if (!isActive || !configuredEnabled) return@runOnUiThread
+            val activity = getTopMostActivity() ?: return@runOnUiThread
+            val footer = findChatFooter(activity, visibleOnly = true) ?: return@runOnUiThread
+            runCatching {
+                applyDrawingStyle(footer)
+                applySideMargins(footer)
+            }.onFailure { WeLogger.w(TAG, "Late floating footer attach failed", it) }
+        }
     }
 
     /** Temporary bounded geometry trace; never includes messages, input text or contacts. */
@@ -247,16 +258,17 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
     }
 
     /** Walks the view hierarchy of [activity] to find the ChatFooter instance. */
-    private fun findChatFooter(activity: Activity): ChatFooter? {
+    internal fun findChatFooter(activity: Activity, visibleOnly: Boolean = false): ChatFooter? {
         val root = activity.window?.decorView ?: return null
-        return findChatFooterInView(root)
+        return findChatFooterInView(root, visibleOnly)
     }
 
-    private fun findChatFooterInView(view: View): ChatFooter? {
+    private fun findChatFooterInView(view: View, visibleOnly: Boolean): ChatFooter? {
+        if (visibleOnly && (!view.isAttachedToWindow || view.visibility != View.VISIBLE)) return null
         if (view is ChatFooter) return view
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                val result = findChatFooterInView(view.getChildAt(i))
+                val result = findChatFooterInView(view.getChildAt(i), visibleOnly)
                 if (result != null) return result
             }
         }

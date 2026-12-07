@@ -31,6 +31,7 @@ import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.cache.DexCacheManager
 import com.Johnny.wcx.dexkit.resolution.resolveAllDex
 import com.Johnny.wcx.features.core.BaseFeature
+import com.Johnny.wcx.features.core.FeaturesLoader
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.copyToClipboard
 import com.Johnny.wcx.utils.android.showToast
@@ -71,7 +72,7 @@ private sealed class ScanProgress {
 }
 
 private sealed class ScanResult {
-    data class Success(val displayName: String) : ScanResult()
+    data class Success(val item: IResolveDex) : ScanResult()
     data class Failed(val displayName: String, val error: Exception) : ScanResult()
 }
 
@@ -129,7 +130,7 @@ fun DexResolver(
 
             DexCacheManager.saveItemCache(item)
             progressChannel.send(ScanProgress.Complete(displayName))
-            ScanResult.Success(displayName)
+            ScanResult.Success(item)
         } catch (e: Exception) {
             WeLogger.e(TAG, "failed to scan: $displayName", e)
             progressChannel.send(ScanProgress.Failed(displayName, e))
@@ -169,6 +170,7 @@ fun DexResolver(
 
                 progressChannel.close()
 
+                FeaturesLoader.activateResolvedFeatures(results.filterIsInstance<ScanResult.Success>().map { it.item })
                 val failed = results.filterIsInstance<ScanResult.Failed>()
                 elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt
                 phase = DialogPhase.Done(failed)

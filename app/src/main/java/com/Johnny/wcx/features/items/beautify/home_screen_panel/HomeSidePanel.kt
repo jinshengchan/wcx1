@@ -32,6 +32,9 @@ import com.tencent.mm.ui.LauncherUI
 import com.tencent.mm.ui.base.CustomViewPager
 import com.tencent.mm.ui.mogic.WxViewPager
 import dev.ujhhgtg.reflekt.reflekt
+import com.Johnny.wcx.features.items.beautify.HomeSidePanelFeature
+import com.Johnny.wcx.utils.android.getTopMostActivity
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.features.api.ui.WeMainActivityBeautifyApi
 
 import com.Johnny.wcx.features.core.SwitchFeature
@@ -159,9 +162,9 @@ object HomeSidePanel : SwitchFeature() {
             name = "onResume"
             parameters()
         }.hookAfter {
-            val activity = thisObject as Activity
-            sessions.values.mapNotNull { it.get() }.firstOrNull { it.ownsActivity(activity) }
-                ?.onLauncherResumed()
+            val activity = thisObject as? LauncherUI ?: return@hookAfter
+            val session = sessions.values.mapNotNull { it.get() }.firstOrNull { it.ownsActivity(activity) }
+            if (session != null) session.onLauncherResumed() else attachExistingPanel(activity)
         }
         LauncherUI::class.reflekt().firstMethod {
             name = "startChatting"
@@ -213,32 +216,45 @@ object HomeSidePanel : SwitchFeature() {
             pendingHostCancel.remove()
         }
         WeMainActivityBeautifyApi.methodDoOnCreate.hookAfter {
-            val activity = thisObject!!.reflekt()
-                .firstField {
-                    type = "com.tencent.mm.ui.MMFragmentActivity"
-                }
-                .get()!! as Activity
-            ensureLauncherEdgeToEdge(activity)
-            val viewPager = thisObject!!.reflekt()
-                .firstField {
-                    name = "mViewPager"
-                }
-                .get()!! as WxViewPager
-            val tabsAdapter = thisObject!!.reflekt()
-                .firstField {
-                    name = "mTabsAdapter"
-                }
-                .get()!!
-            val parent = viewPager.parent as? FrameLayout
-            if (parent == null) {
-                WeLogger.e(TAG, "MainTabUI mViewPager parent is not a FrameLayout")
-                return@hookAfter
-            }
-            if (sessions[viewPager]?.get() != null) return@hookAfter
+            val mainTab = thisObject ?: return@hookAfter
+            val activity = mainTab.reflekt().firstFieldOrNull {
+                type = "com.tencent.mm.ui.MMFragmentActivity"
+            }?.get() as? Activity ?: return@hookAfter
+            attachPanel(activity, mainTab)
+        }
+        runOnUiThread {
+            val activity = getTopMostActivity() as? LauncherUI ?: return@runOnUiThread
+            attachExistingPanel(activity)
+        }
+    }
 
-            val session = HomeSidePanelSession(activity, parent, viewPager, tabsAdapter).also { it.attach() }
+    private fun attachExistingPanel(activity: LauncherUI) {
+        if (sidePanelMode != 2 || !HomeSidePanelFeature.configuredEnabled) return
+        if (sessions.values.any { it.get()?.ownsActivity(activity) == true }) return
+        runCatching {
+            val mainTabType = WeMainActivityBeautifyApi.methodDoOnCreate.method.declaringClass
+            val mainTab = activity.reflekt().firstFieldOrNull { type(mainTabType) }?.get()
+                ?: activity.reflekt().firstFieldOrNull { type = "com.tencent.mm.ui.HomeUI" }?.get()
+                    ?.reflekt()?.firstFieldOrNull { type(mainTabType) }?.get()
+            if (mainTab != null) attachPanel(activity, mainTab)
+        }.onFailure { WeLogger.w(TAG, "Late home panel attach failed", it) }
+    }
+
+    private fun attachPanel(activity: Activity, mainTab: Any) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val reflectedTab = mainTab.reflekt()
+        val viewPager = reflectedTab.firstFieldOrNull { name = "mViewPager" }?.get() as? WxViewPager ?: return
+        if (sessions[viewPager]?.get() != null) return
+        val tabsAdapter = reflectedTab.firstFieldOrNull { name = "mTabsAdapter" }?.get() ?: return
+        val parent = viewPager.parent as? FrameLayout ?: return
+        ensureLauncherEdgeToEdge(activity)
+        val session = HomeSidePanelSession(activity, parent, viewPager, tabsAdapter)
+        try {
+            session.attach()
             session.setSelectedTab(viewPager.currentItem)
             sessions[viewPager] = WeakReference(session)
+        } finally {
+            if (sessions[viewPager]?.get() !== session) session.detach()
         }
     }
 

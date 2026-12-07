@@ -2,11 +2,9 @@ package com.Johnny.wcx.features.api.core
 
 import android.annotation.SuppressLint
 import android.database.Cursor
-import com.tencent.wcdb.DatabaseErrorHandler
-import com.tencent.wcdb.database.SQLiteCipherSpec
+import android.os.SystemClock
 import com.tencent.wcdb.database.SQLiteDatabase
 import dev.ujhhgtg.reflekt.reflekt
-import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexMethod
@@ -19,12 +17,12 @@ import com.Johnny.wcx.features.api.net.models.protobuf.ChatRoomDataProto
 import com.Johnny.wcx.features.core.ApiFeature
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.utils.WeLogger
-import com.Johnny.wcx.utils.reflection.BString
-import com.Johnny.wcx.utils.reflection.int
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.strings.isGroupChatWxId
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.protobuf.ProtoBuf
+import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -64,15 +62,33 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
             usingEqStrings("MicroMsg.ConfigStorage", "shouldProcessEvent db is close :%s")
         }
     }
-    private val classSqliteDbWrapper by dexClass {
+    private val classSqliteDbWrapper by dexClass(allowFailure = true) {
         matcher {
             usingEqStrings("MicroMsg.SqliteDB", "sql is null ")
         }
     }
 
-    lateinit var db: SQLiteDatabase
+    private data class DatabaseBinding(
+        val storage: WeakReference<Any>,
+        val account: String,
+        val database: SQLiteDatabase,
+    )
 
-    val isReady: Boolean get() = ::db.isInitialized
+    @Volatile private var databaseBinding: DatabaseBinding? = null
+    private var lastStorageAttempt: WeakReference<Any>? = null
+    private var lastAccountAttempt: String? = null
+    private var lastAttemptAt = 0L
+
+    private fun currentBinding(): DatabaseBinding? {
+        val binding = databaseBinding ?: return null
+        val account = WeApi.selfWxId
+        return binding.takeIf { account.isEmpty() || it.account == account }
+    }
+
+    val db: SQLiteDatabase
+        get() = currentBinding()?.database ?: error("微信消息库尚未就绪")
+
+    val isReady: Boolean get() = currentBinding() != null
 
     private const val AI_MESSAGE_WINDOW = "talker = ? AND createTime >= ? AND createTime < ?"
     private const val AI_MESSAGE_COLUMNS = "msgId, msgSvrId, talker, content, type, createTime, isSend"
@@ -86,8 +102,11 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
     }.getOrNull()
 
     private fun ownsAiDatabase(database: SQLiteDatabase, account: String): Boolean =
+        readDatabaseAccount(database) == account
+
+    private fun readDatabaseAccount(database: SQLiteDatabase): String? =
         database.rawQuery("SELECT value FROM userinfo WHERE id = 2", null).use { cursor ->
-            cursor != null && cursor.moveToFirst() && cursor.getString(0) == account
+            if (cursor != null && cursor.moveToFirst()) cursor.getString(0) else null
         }
 
     private inline fun <T> readAiDatabase(expectedAccount: String?, read: (SQLiteDatabase) -> T): T {
@@ -126,7 +145,7 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
 
     /** 已初始化的 SQLiteDatabase；未就绪返回 null。 */
     @JvmStatic
-    fun hchatDatabase(): SQLiteDatabase? = if (::db.isInitialized) db else null
+    fun hchatDatabase(): SQLiteDatabase? = currentBinding()?.database
 
     private const val TAG = "WeDatabaseApi"
 
@@ -389,86 +408,79 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
         targets.forEach { target ->
             WeLogger.i(TAG, "hook getCoreStorage -> ${target.declaringClass.name}#${target.name}")
             target.hookAfter {
-                if (::db.isInitialized) return@hookAfter
                 initializeDatabase(result ?: return@hookAfter)
             }
         }
         if (targets.isEmpty()) WeLogger.w(TAG, "CoreStorage getter unavailable; database initialization pending")
-
-        if (Preferences.verboseLog) {
-            SQLiteDatabase::class.reflekt().firstMethod {
-                name = "openDatabase"
-                parameters(BString, ByteArray::class, SQLiteCipherSpec::class, SQLiteDatabase.CursorFactory::class, int, DatabaseErrorHandler::class, int)
-            }.hookBefore {
-                val cipherSpec = args[2] as SQLiteCipherSpec?
-                WeLogger.d(
-                    TAG,
-                    "openDatabase() called with: name=${args[0] as String?}, password=${String(args[1] as? ByteArray? ?: return@hookBefore)}, cipherSpec=${
-                        cipherSpec.run {
-                            "${this?.hmacAlgorithm},${this?.hmacEnabled},${this?.kdfAlgorithm},${this?.kdfIteration},${this?.pageSize}"
-                        }
-                    }"
-                )
-            }
-        }
     }
 
     @Synchronized
     private fun initializeDatabase(storageObj: Any) {
-        // 1) 已知 wrapper 类型精确匹配（8.0.79 及更早）。8.0.80 起
-        //    "MicroMsg.SqliteDB" / "sql is null " 两个特征串已消失，classSqliteDbWrapper 解析失败，
-        //    这里必须全程 runCatching，否则 NoSuchElementException 会让整个「数据库服务」装挂。
-        val byType = runCatching {
-            val wrapperCls = classSqliteDbWrapper.clazz
-            storageObj.reflekt()
-                .firstFieldOrNull {
-                    type {
-                        it == wrapperCls || it == wrapperCls.interfaces.getOrNull(0)
-                    }
-                }?.get()
-        }.getOrNull()
+        val previous = databaseBinding
+        val account = WeApi.selfWxId.ifEmpty { previous?.account.orEmpty() }
+        if (previous != null && previous.storage.get() === storageObj && previous.account == account) return
 
-        // 2) 结构兜底（不依赖任何字符串锚点）：
-        //    CoreStorage 里"某个字段的类型，拥有 无参 且 返回 SQLiteDatabase 的方法"即为 wrapper。
-        val byShape = if (byType != null) null else runCatching {
-            storageObj.reflekt()
-                .firstFieldOrNull {
-                    type { cls ->
-                        cls.declaredMethods.any { m ->
-                            m.parameterCount == 0 && (
-                                    m.returnType.name == "com.tencent.wcdb.database.SQLiteDatabase" ||
-                                            m.returnType.name == "android.database.sqlite.SQLiteDatabase"
-                                    )
-                        }
-                    }
-                }?.get()
-        }.getOrNull()
+        val now = SystemClock.elapsedRealtime()
+        if (lastStorageAttempt?.get() === storageObj && lastAccountAttempt == account &&
+            now - lastAttemptAt < 3_000L
+        ) return
+        lastStorageAttempt = WeakReference(storageObj)
+        lastAccountAttempt = account
+        lastAttemptAt = now
 
-        val wrapperObj = byType ?: byShape
-        if (wrapperObj == null) {
-            WeLogger.w(
-                TAG,
-                "initializeDatabase: CoreStorage(${storageObj.javaClass.name}) 中未找到 SqliteDB wrapper，本次跳过"
-            )
+        val binding = findMessageDatabase(storageObj, account)
+        if (binding == null) {
+            WeLogger.w(TAG, "No ready message database found in CoreStorage")
             return
         }
+        if (WeApi.selfWxId.let { it.isNotEmpty() && it != binding.account }) return
+        databaseBinding = binding
+        if (previous?.database !== binding.database || previous?.account != binding.account) {
+            aiTimeScale = null
+            if (previous != null) runOnUiThread {
+                if (currentBinding() === binding) databaseSwitchListener?.invoke()
+            }
+        }
+        WeLogger.i(TAG, "Message database ready")
+    }
 
-        val database = runCatching {
-            wrapperObj.reflekt()
-                .firstMethodOrNull {
+    private fun findMessageDatabase(storageObj: Any, account: String): DatabaseBinding? {
+        val databaseType = SQLiteDatabase::class.java
+        val wrapperClass = runCatching { classSqliteDbWrapper.clazz }.getOrNull()
+        fun isKnownWrapper(type: Class<*>) =
+            wrapperClass != null && (type == wrapperClass || type in wrapperClass.interfaces)
+
+        val fields = storageObj.reflekt().fields {
+            type { fieldType ->
+                fieldType == databaseType || isKnownWrapper(fieldType) ||
+                    fieldType.methods.any { it.parameterCount == 0 && it.returnType == databaseType } ||
+                    fieldType.declaredMethods.any { it.parameterCount == 0 && it.returnType == databaseType }
+            }
+        }.filterNot { Modifier.isStatic(it.self.modifiers) }
+            .sortedByDescending { isKnownWrapper(it.self.type) }
+
+        for (field in fields) {
+            val wrapper = runCatching { field.get() }.getOrNull() ?: continue
+            val databases = if (wrapper is SQLiteDatabase) sequenceOf(wrapper) else {
+                wrapper.reflekt().methods {
+                    superclass()
                     parameterCount = 0
-                    returnType = "com.tencent.wcdb.database.SQLiteDatabase"
-                }?.invoke() as? SQLiteDatabase
-        }.getOrNull()
-
-        if (database == null) {
-            WeLogger.w(TAG, "initializeDatabase: wrapper(${wrapperObj.javaClass.name}) 未取到 SQLiteDatabase")
-            return
+                    returnType = databaseType
+                }.asSequence().filterNot { Modifier.isStatic(it.self.modifiers) }
+                    .mapNotNull { runCatching { it.invoke() as? SQLiteDatabase }.getOrNull() }
+            }
+            for (database in databases) {
+                val owner = runCatching {
+                    val owner = readDatabaseAccount(database)?.takeIf { it.isNotBlank() }
+                        ?: return@runCatching null
+                    if (account.isNotEmpty() && owner != account) return@runCatching null
+                    database.rawQuery("SELECT type FROM message LIMIT 0", null).use { it.moveToFirst() }
+                    owner
+                }.getOrNull() ?: continue
+                return DatabaseBinding(WeakReference(storageObj), owner, database)
+            }
         }
-
-        db = database
-        aiTimeScale = null
-        WeLogger.i(TAG, "数据库服务就绪：${storageObj.javaClass.name} -> ${wrapperObj.javaClass.name}")
+        return null
     }
 
     @Suppress("NOTHING_TO_INLINE")
@@ -978,9 +990,6 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
     // ConversationAggregation(WXPRO 版) 调用了本工程此前不存在的两个 API, 这里补最小兼容:
     // - transaction: WXPRO 用 SQLite 事务包裹批量写; 本工程 execStatement 单条语句本身原子,
     //   批量写顺序执行即可(与旧版行为一致), 不引入真实事务。
-    // - addDatabaseSwitchListener/removeDatabaseSwitchListener: WXPRO 监听微信切换账号后
-    //   db 重建以重新对账; 本工程 db 在 onEnable 时初始化, 未接切换触发点, 保留该 API
-    //   使合入代码可编译。切换账号后归拢文件夹按旧版行为处理(下次 onEnable 重新对账)。
     @Volatile
     private var databaseSwitchListener: (() -> Unit)? = null
 
