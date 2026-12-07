@@ -92,6 +92,7 @@ object AutoCacheFiles : ClickableFeature(),
 
         val msgSvrId = values.getAsLong("msgSvrId") ?: return
         if (msgSvrId == 0L) return
+        if (!AutoCacheNetwork.canDownload()) return
 
         val content = values.getAsString("content") ?: return
 
@@ -132,6 +133,10 @@ object AutoCacheFiles : ClickableFeature(),
         }
 
         scope.launch {
+            if (!AutoCacheNetwork.canDownload()) {
+                handledSvrIds.remove(msgSvrId)
+                return@launch
+            }
             val path = WeMessageApi.cacheFile(msgInfoInstance)
             if (path != null) {
                 WeLogger.i(TAG, "cached file to $path")
@@ -146,11 +151,18 @@ object AutoCacheFiles : ClickableFeature(),
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
             var useWhitelistState by remember { mutableStateOf(useWhitelist) }
+            val initialWifiOnly = remember { AutoCacheNetwork.wifiOnly }
+            var wifiOnly by remember { mutableStateOf(initialWifiOnly) }
 
             AlertDialogContent(
                 title = { Text("自动缓存文件") },
                 text = {
                     DefaultColumn {
+                        ListItem(
+                            modifier = Modifier.clickable { wifiOnly = !wifiOnly },
+                            trailingContent = { Switch(checked = wifiOnly, onCheckedChange = null) },
+                            headlineContent = { Text("仅在 Wi-Fi 下自动缓存图片和文件") },
+                        )
                         ListItem(
                             modifier = Modifier.clickable { useWhitelistState = !useWhitelistState },
                             trailingContent = { Switch(checked = useWhitelistState, onCheckedChange = null) },
@@ -187,6 +199,7 @@ object AutoCacheFiles : ClickableFeature(),
                 confirmButton = {
                     Button(onClick = {
                         useWhitelist = useWhitelistState
+                        if (wifiOnly != initialWifiOnly) AutoCacheNetwork.wifiOnly = wifiOnly
                         onDismiss()
                     }) { Text("确定") }
                 },

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.Johnny.wcx.ai.AiDailyReport
+import com.Johnny.wcx.ai.AiDailyReportEntry
 import com.Johnny.wcx.ai.AiDailyReportState
 import com.Johnny.wcx.ai.AiImportantAlert
 import com.Johnny.wcx.ai.AiImportantAlerts
@@ -115,7 +116,7 @@ private fun AiSettingSwitch(label: String, checked: Boolean, onCheckedChange: (B
 internal fun AiAssistantReports(context: Context, account: String) = key(account) {
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
-    var selectedDate by remember { mutableStateOf<String?>(null) }
+    var selectedDate by remember(account) { mutableStateOf<String?>(null) }
     val report by produceState(AiDailyReportState(), account, revision) {
         while (true) {
             value = withContext(Dispatchers.IO) { AiDailyReport.read(account) }
@@ -132,6 +133,17 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
     var hourText by remember(report.hour) { mutableStateOf(report.hour.toString()) }
     val hour = hourText.toIntOrNull()?.takeIf { it in 0..23 }
     val selection = AiConfig.selection(AiConfig.Purpose.TOOLS)?.takeIf { it.account == account }
+    fun deleteReport(date: String, entry: AiDailyReportEntry) {
+        confirmAiAction(context, "删除每日总结", "删除 $date 的总结记录？", "删除") {
+            scope.launch {
+                val deleted = withContext(Dispatchers.IO) { AiDailyReport.deleteReport(account, date, entry) }
+                if (deleted) {
+                    if (selectedDate == date) selectedDate = null
+                } else showToast(context, "总结已更新或账号已切换，请刷新后重试")
+                revision++
+            }
+        }
+    }
     Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (alerts.isNotEmpty()) {
@@ -190,12 +202,16 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
             Text("最新总结 · $date", style = MaterialTheme.typography.titleSmall)
             Text(timeLabel(entry.reportAt))
             Text(entry.text)
+            TextButton(onClick = { deleteReport(date, entry) }) { Text("删除总结") }
         }
         if (recentReports.size > 1) {
             HorizontalDivider()
             Text("历史总结", style = MaterialTheme.typography.titleSmall)
-            recentReports.drop(1).forEach { (date, _) ->
-                TextButton(onClick = { selectedDate = date }) { Text(date) }
+            recentReports.drop(1).forEach { (date, entry) ->
+                Row {
+                    TextButton(onClick = { selectedDate = date }) { Text(date) }
+                    TextButton(onClick = { deleteReport(date, entry) }) { Text("删除") }
+                }
             }
         }
     }
@@ -211,6 +227,7 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
                 }
             },
             confirmButton = { TextButton(onClick = { selectedDate = null }) { Text("关闭") } },
+            dismissButton = { TextButton(onClick = { deleteReport(date, entry) }) { Text("删除") } },
         )
     }
 }

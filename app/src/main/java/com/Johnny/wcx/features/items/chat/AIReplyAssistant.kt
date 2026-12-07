@@ -170,7 +170,13 @@ object AIReplyAssistant : ClickableFeature() {
                 text = { DefaultColumn(scrollable = true) {
                     Text("当前用于：$usage。API 和密钥修改会影响这些模式；模型可在各模式中单独选择。")
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("配置名称") }, singleLine = true)
-                    OutlinedTextField(value = url, onValueChange = { url = it; models = emptyList(); error = null }, label = { Text("HTTPS API 地址") }, singleLine = true)
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it; models = emptyList(); error = null },
+                        label = { Text("HTTPS API 地址") },
+                        supportingText = { Text("通常填写到 /v1。自定义请求路径可在末尾加 #。") },
+                        singleLine = true
+                    )
                     OutlinedTextField(value = key, onValueChange = { key = it; models = emptyList(); error = null }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                     OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("默认模型名称") }, singleLine = true)
                     TextButton(enabled = !loading && key.isNotBlank(), onClick = {

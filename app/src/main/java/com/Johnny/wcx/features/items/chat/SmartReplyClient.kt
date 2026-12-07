@@ -79,7 +79,9 @@ internal object SmartReplyClient {
     fun cancel(owner: Owner) = calls.forEach { (call, caller) -> if (caller == owner) call.cancel() }
 
     fun endpoint(raw: String, models: Boolean = false): HttpUrl {
-        val text = raw.trim().let { if ("://" in it) it else "https://$it" }
+        val configured = raw.trim()
+        val exactRequestPath = configured.endsWith('#')
+        val text = configured.removeSuffix("#").let { if ("://" in it) it else "https://$it" }
         val url = try { text.toHttpUrl() } catch (_: IllegalArgumentException) {
             throw Failure("API 地址无效")
         }
@@ -87,6 +89,7 @@ internal object SmartReplyClient {
             url.query != null || url.fragment != null) {
             throw Failure("请填写 HTTPS API 地址，不含账号、查询参数或片段")
         }
+        if (exactRequestPath && !models) return url
         val path = url.encodedPath.trimEnd('/')
         val base = when {
             path.endsWith("/chat/completions") -> path.removeSuffix("/chat/completions")

@@ -66,9 +66,30 @@ object CrashLogsManager {
         get() {
             ensureCrashLogDirExists()
             return crashLogsDir.listDirectoryEntries()
-                .filter { it.name.startsWith(CRASH_LOGS_PREFIX) && it.name.endsWith(CRASH_LOG_SUFFIX) }
+                .filter {
+                    it.isRegularFile() && it.name.endsWith(CRASH_LOG_SUFFIX) &&
+                        (it.name.startsWith(CRASH_LOGS_PREFIX) || it.name.startsWith(NATIVE_CRASH_LOG_PREFIX))
+                }
                 .sortedByDescending { it.getLastModifiedTime() }
         }
+
+    fun crashLogs(native: Boolean): List<Path> = allCrashLogs.filter { file ->
+        val isNative = file.name.startsWith(NATIVE_CRASH_LOG_PREFIX) || runCatching {
+            file.inputStream().bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                lines.take(8).any { it.trim() == "Crash Type: NATIVE" }
+            }
+        }.getOrDefault(false)
+        isNative == native
+    }
+
+    fun clearCrashLogs(native: Boolean) {
+        val pending = if (native) pendingCrashLogFile else pendingJavaCrashLogFile
+        for (file in crashLogs(native)) {
+            if (deleteCrashLog(file) && file == pending) {
+                if (native) clearPendingNativeCrashFlag() else clearPendingJavaCrashFlag()
+            }
+        }
+    }
 
     fun readCrashLog(logFile: Path): String? {
         return try {
@@ -218,6 +239,7 @@ object CrashLogsManager {
     // Unified with the run-log naming style (logs/wcx-*.log): "wcx-crash-" prefix plus a
     // dash-separated timestamp precise to the millisecond so multiple crashes per second stay unique.
     private const val CRASH_LOGS_PREFIX = "wcx-crash-"
+    private const val NATIVE_CRASH_LOG_PREFIX = "crash_"
     private const val CRASH_LOG_SUFFIX = ".log"
     private const val PENDING_CRASH_FLAG = "pending_crash.flag"
     private const val PENDING_JAVA_CRASH_FLAG = "pending_java_crash.flag"

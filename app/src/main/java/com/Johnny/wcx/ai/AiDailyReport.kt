@@ -115,6 +115,11 @@ internal object AiDailyReport {
         if (AiConfig.isCurrent(binding)) it.withReport(day, text) else null
     }
 
+    fun deleteReport(account: String, date: String, expected: AiDailyReportEntry): Boolean = update(account) {
+        if (it.history[date] != expected) return@update null
+        it.copy(history = it.history - date)
+    }
+
     private fun AiDailyReportState.withReport(day: LocalDate, text: String): AiDailyReportState {
         val entry = AiDailyReportEntry(System.currentTimeMillis(), text.take(10_000))
         val latest = (history + (day.toString() to entry)).latestReportEntries()

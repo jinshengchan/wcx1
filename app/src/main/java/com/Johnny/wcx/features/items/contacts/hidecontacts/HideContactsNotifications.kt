@@ -6,6 +6,8 @@ import com.Johnny.wcx.features.core.ApiFeature
 import com.Johnny.wcx.features.core.Feature
 
 import com.Johnny.wcx.features.items.contacts.HideContacts
+import com.Johnny.wcx.features.items.notifications.BlockAllMentionNotifications
+import com.Johnny.wcx.features.items.notifications.NotificationQuietHours
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.utils.TargetProcesses
 import com.Johnny.wcx.utils.WeLogger
@@ -156,6 +158,12 @@ object HideContactsNotifications : ApiFeature(), IResolveDex {
 
         methodDealNotify.hookBefore(100) {
             val talker = args[1] as? String ?: return@hookBefore
+            if (args.getOrNull(5) != true && (NotificationQuietHours.suppress(talker) ||
+                BlockAllMentionNotifications.suppressOrdinary(talker, args.getOrNull(2) as? String))
+            ) {
+                result = null
+                return@hookBefore
+            }
             if (!isSuppressed(talker)) return@hookBefore
             WeLogger.i(TAG, "suppressing message notification from $talker")
             result = null
@@ -168,6 +176,12 @@ object HideContactsNotifications : ApiFeature(), IResolveDex {
 
         methodNotifyForLightPush.hookBefore(100) {
             val userName = args[1] as? String ?: return@hookBefore
+            if (NotificationQuietHours.suppress(userName) ||
+                BlockAllMentionNotifications.suppressLightPush(userName, args.getOrNull(5))
+            ) {
+                result = null
+                return@hookBefore
+            }
             if (!isSuppressed(userName)) return@hookBefore
             WeLogger.i(TAG, "suppressing LightPush notification from $userName")
             result = null

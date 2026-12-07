@@ -3,6 +3,7 @@ package com.Johnny.wcx.ui.content
 import android.os.Build
 import android.view.RoundedCorner
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
@@ -115,10 +116,13 @@ fun <T : Any> MiuixStackNavigator(
         if (animating) return
         animating = true
         scope.launch {
-            stack.add(s)
-            p.snapTo(1f)              // new screen starts off-screen to the right
-            p.animateTo(0f, spec)     // slide in
-            animating = false
+            try {
+                stack.add(s)
+                p.snapTo(1f)
+                p.animateTo(0f, spec)
+            } finally {
+                animating = false
+            }
         }
     }
 
@@ -129,28 +133,35 @@ fun <T : Any> MiuixStackNavigator(
         }
         animating = true
         scope.launch {
-            p.animateTo(1f, spec)         // slide out
-            stack.removeAt(stack.lastIndex)
-            p.snapTo(0f)                  // reset for next transition
-            animating = false
+            try {
+                p.animateTo(1f, spec)
+                if (stack.size > 1) stack.removeAt(stack.lastIndex)
+                p.snapTo(0f)
+            } finally {
+                animating = false
+            }
         }
     }
 
+    BackHandler(enabled = stack.size <= 1 && !animating, onBack = onExitRoot)
     // Predictive-back: seek p 1:1 while the gesture is live; on commit, animate the
     // slide-out spring before removing (smooth); on cancel, spring p back to 0.
-    PredictiveBackHandler(enabled = stack.size > 1 && !animating) { events ->
+    PredictiveBackHandler(enabled = stack.size > 1 || animating) { events ->
+        if (animating) {
+            events.collect {}
+            return@PredictiveBackHandler
+        }
+        animating = true
         try {
             events.collect { e -> p.snapTo(e.progress) }
-            // Gesture committed — complete the spring slide-out, then remove.
-            animating = true
             p.animateTo(1f, spec)
             if (stack.size > 1) stack.removeAt(stack.lastIndex)
             p.snapTo(0f)
-            animating = false
         } catch (e: CancellationException) {
-            // Gesture cancelled — spring back to fully-covered.
             p.animateTo(0f, spec)
             throw e
+        } finally {
+            animating = false
         }
     }
 

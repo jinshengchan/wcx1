@@ -105,7 +105,7 @@ import androidx.compose.animation.core.tween as animTween
 private const val LOGS_TAG = "SettingsActivity"
 
 /** Which log kind a page is showing. */
-private enum class LogKind { RUN, CRASH }
+private enum class LogKind { RUN, CRASH, NATIVE }
 
 // ---------------------------------------------------------------------------
 //  Parsed models
@@ -270,7 +270,7 @@ private fun saveLogFile(context: Context, file: Path) {
 // Bottom padding so scrollable content clears the floating bar (mirrors SettingsActivity's inset).
 private val LOGS_BOTTOM_INSET = 88.dp
 
-private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH)
+private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH, "Native 崩溃" to LogKind.NATIVE)
 
 // ---------------------------------------------------------------------------
 //  Page 2 — Logs
@@ -287,7 +287,9 @@ fun LogsPager() {
     // One LazyListState per tab, retained across refreshes so scroll position survives a reload.
     val runListState = rememberLazyListState()
     val crashListState = rememberLazyListState()
-    val listState = if (kind == LogKind.RUN) runListState else crashListState
+    val nativeListState = rememberLazyListState()
+    val listStates = listOf(runListState, crashListState, nativeListState)
+    val listState = listStates[kind.ordinal]
 
     // Bumping this key forces the visible tab to re-list its files and re-read the selection.
     var refreshKey by remember { mutableIntStateOf(0) }
@@ -368,7 +370,8 @@ fun LogsPager() {
                                                 when (kind) {
                                                     LogKind.RUN -> WeLogger.clearRunLogs()
 
-                                                    LogKind.CRASH -> CrashLogsManager.deleteAllCrashLogs()
+                                                    LogKind.CRASH, LogKind.NATIVE ->
+                                                        CrashLogsManager.clearCrashLogs(native = kind == LogKind.NATIVE)
                                                 }
                                             }
                                             refreshKey++
@@ -395,7 +398,12 @@ fun LogsPager() {
                         TabRow(
                             tabs = LOG_TABS.map { it.first },
                             selectedTabIndex = selectedTab,
-                            onTabSelected = { selectedTab = it },
+                            onTabSelected = {
+                                if (selectedTab != it) {
+                                    currentFile = null
+                                    selectedTab = it
+                                }
+                            },
                             colors = TabRowDefaults.tabRowColors(backgroundColor = Color.Transparent),
                         )
                     }
@@ -407,7 +415,7 @@ fun LogsPager() {
         Crossfade(targetState = kind, animationSpec = tween(200), label = "logKind") { k ->
             LogTabContent(
                 kind = k,
-                listState = if (k == LogKind.RUN) runListState else crashListState,
+                listState = listStates[k.ordinal],
                 barBackdrop = barBackdrop,
                 scrollBehavior = scrollBehavior,
                 innerPadding = innerPadding,
@@ -450,7 +458,7 @@ private fun LogTabContent(
         val result = withContext(Dispatchers.IO) {
             when (kind) {
                 LogKind.RUN -> WeLogger.allLogFiles
-                LogKind.CRASH -> CrashLogsManager.allCrashLogs
+                LogKind.CRASH, LogKind.NATIVE -> CrashLogsManager.crashLogs(native = kind == LogKind.NATIVE)
             }
         }
         files = result
@@ -477,7 +485,7 @@ private fun LogTabContent(
         val text = withContext(Dispatchers.IO) { readLog(selectedFile) }
         when (kind) {
             LogKind.RUN -> runEntries = withContext(Dispatchers.Default) { parseRunLog(text) }
-            LogKind.CRASH -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
+            LogKind.CRASH, LogKind.NATIVE -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
         }
         loading = false
         onRefreshingChange(false)
@@ -518,7 +526,7 @@ private fun LogTabContent(
             if (files.isEmpty()) {
                 // Only announce "no logs" once listing has finished, so it doesn't flash under the spinner.
                 if (listed) {
-                    item(key = "empty-files") { LogsEmpty(if (kind == LogKind.RUN) "暂无运行日志" else "暂无崩溃日志") }
+                    item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
                 }
             } else when (kind) {
                 LogKind.RUN -> {
@@ -528,7 +536,7 @@ private fun LogTabContent(
                     items(runEntries.size, key = { "run-$it" }) { i -> RunLogCard(runEntries[i]) }
                 }
 
-                LogKind.CRASH -> {
+                LogKind.CRASH, LogKind.NATIVE -> {
                     if (crashSections.isEmpty() && !loading) {
                         item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
                     }

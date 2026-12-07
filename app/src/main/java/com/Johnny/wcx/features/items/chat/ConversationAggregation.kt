@@ -1180,27 +1180,13 @@ object ConversationAggregation : ClickableFeature(),
         if (!methodMvvmConversationAdapterGetView.isPlaceholder) {
             methodMvvmConversationAdapterGetView.hookAfter {
                 val root = result as? ViewGroup ?: return@hookAfter
-                tintMentionLabels(root, "getView")
-                markVirtualRow(root)
-                tintFolderTitleByText(root)
-                root.post {
-                    tintMentionLabels(root, "getView-post")
-                    markVirtualRow(root)
-                    tintFolderTitleByText(root)
-                }
+                styleBoundFolderRow(root, tintTitle = true)
             }
         }
         if (!methodConversationWithCacheAdapterGetView.isPlaceholder) {
             methodConversationWithCacheAdapterGetView.hookAfter {
                 val root = result as? ViewGroup ?: return@hookAfter
-                tintMentionLabels(root, "getView")
-                markVirtualRow(root)
-                tintFolderTitleByText(root)
-                root.post {
-                    tintMentionLabels(root, "getView-post")
-                    markVirtualRow(root)
-                    tintFolderTitleByText(root)
-                }
+                styleBoundFolderRow(root, tintTitle = true)
             }
         }
         hookConversationListDraw()
@@ -1339,6 +1325,10 @@ object ConversationAggregation : ClickableFeature(),
     }
 
     private fun tintFolderTitleByText(root: ViewGroup) {
+        if (!hasFoldersForRowStyling()) {
+            clearVirtualRowTags(root)
+            return
+        }
         runCatching {
             if (!folderTitleEnabled) {
                 val orig = root.getTag(TAG_KEY_TITLE_ORIG) as? Int
@@ -1605,7 +1595,6 @@ object ConversationAggregation : ClickableFeature(),
                     // 标题：非摘要、含文字（排除未读数角标等纯数字/时间控件）、字号最大的 TextView
                     if (!isAggSummary(t) && t.any { it.isLetter() } && (titleTv == null || v.textSize > titleTv.textSize)) {
                         titleTv = v
-                        WeLogger.i(TAG, "titleTv candidate: class=${v.javaClass.simpleName} textSize=${v.textSize} text=${t.take(20)}")
                     }
                     // 归拢摘要标记命中即识别（摘要控件不限于 NoMeasuredTextView）
                     if (isAggSummary(t) && summaryTv == null) {
@@ -1616,10 +1605,7 @@ object ConversationAggregation : ClickableFeature(),
                 if (v is ViewGroup) for (i in 0 until v.childCount) queue.addLast(v.getChildAt(i))
             }
             if (summaryTv == null && fullText.isEmpty()) {
-                root.setTag(TAG_KEY_VIRTUAL, null)
-                root.setTag(TAG_KEY_STATE, null)
-                root.setTag(TAG_KEY_SUMMARY_TV, null)
-                root.setTag(TAG_KEY_TITLE_TV, null)
+                clearVirtualRowTags(root)
                 return
             }
             val atAll = fullText.contains("[全体]") || fullText.contains("[@全体]")
@@ -1661,16 +1647,46 @@ object ConversationAggregation : ClickableFeature(),
 
 
     private fun XC_MethodHook.MethodHookParam.tintHolder() {
+        if (!hasFoldersForRowStyling()) return
         val holder = args?.getOrNull(0) ?: return
         val itemView = runCatching {
             holder.javaClass.getMethod("getItemView").invoke(holder) as? View
         }.getOrNull() ?: return
         val root = itemView as? ViewGroup ?: return
+        styleBoundFolderRow(root, tintTitle = false)
+    }
+
+    private fun hasFoldersForRowStyling(): Boolean = configuredEnabled && loadFolders().isNotEmpty()
+
+    private fun clearVirtualRowTags(root: ViewGroup) {
+        val title = root.getTag(TAG_KEY_TITLE_TV) as? TextView
+        val originalColor = root.getTag(TAG_KEY_TITLE_ORIG) as? Int
+        if (title != null && originalColor != null &&
+            title.currentTextColor == adaptNight(root.context, MENTION_TITLE_BLUE)
+        ) title.setTextColor(originalColor)
+        root.setTag(TAG_KEY_VIRTUAL, null)
+        root.setTag(TAG_KEY_STATE, null)
+        root.setTag(TAG_KEY_SUMMARY_TV, null)
+        root.setTag(TAG_KEY_TITLE_TV, null)
+        root.setTag(TAG_KEY_TITLE_ORIG, null)
+    }
+
+    private fun styleBoundFolderRow(root: ViewGroup, tintTitle: Boolean) {
+        if (!hasFoldersForRowStyling()) {
+            clearVirtualRowTags(root)
+            return
+        }
         tintMentionLabels(root, "bind")
         markVirtualRow(root)
+        if (tintTitle) tintFolderTitleByText(root)
         root.post {
+            if (!hasFoldersForRowStyling()) {
+                clearVirtualRowTags(root)
+                return@post
+            }
             tintMentionLabels(root, "post")
             markVirtualRow(root)
+            if (tintTitle) tintFolderTitleByText(root)
         }
     }
 

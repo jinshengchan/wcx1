@@ -1,6 +1,7 @@
 package com.Johnny.wcx.features.items.batch
 
 import android.os.Environment
+import android.text.TextUtils
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,8 @@ import com.Johnny.wcx.ui.content.TextButton as UiTextButton
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.utils.android.showToastSuspend
+import com.Johnny.wcx.utils.strings.isGroupChatWxId
+import com.Johnny.wcx.utils.strings.stripWxId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,7 +40,7 @@ import java.util.Locale
 @Feature(
     name = "导出聊天记录",
     categories = ["批量操作"],
-    description = "导出选中对话的聊天记录为 TXT / CSV / JSON 格式，保存到 Download/WCX 目录"
+    description = "导出选中对话的聊天记录为 TXT / CSV / JSON / HTML 格式，保存到 Download/WCX 目录"
 )
 object ExportChatHistory : ClickableFeature() {
 
@@ -48,7 +51,8 @@ object ExportChatHistory : ClickableFeature() {
     private enum class ExportFormat(val displayName: String, val ext: String) {
         TXT("纯文本 (.txt)", "txt"),
         CSV("表格 (.csv)", "csv"),
-        JSON("JSON (.json)", "json")
+        JSON("JSON (.json)", "json"),
+        HTML("网页 (.html)", "html")
     }
 
     override fun onClick(context: ComponentActivity) {
@@ -121,12 +125,19 @@ object ExportChatHistory : ClickableFeature() {
                 val fileName = "wcx_chat_export_${timeStamp}.${format.ext}"
                 val outputFile = File(exportDir, fileName)
 
-                FileWriter(outputFile, Charsets.UTF_8).use { writer ->
-                    when (format) {
-                        ExportFormat.TXT -> exportAsText(writer, wxIds)
-                        ExportFormat.CSV -> exportAsCsv(writer, wxIds)
-                        ExportFormat.JSON -> exportAsJson(writer, wxIds)
+                val staging = File.createTempFile("wcx_chat_", ".tmp", exportDir)
+                try {
+                    FileWriter(staging, Charsets.UTF_8).use { writer ->
+                        when (format) {
+                            ExportFormat.TXT -> exportAsText(writer, wxIds)
+                            ExportFormat.CSV -> exportAsCsv(writer, wxIds)
+                            ExportFormat.JSON -> exportAsJson(writer, wxIds)
+                            ExportFormat.HTML -> exportAsHtml(writer, wxIds)
+                        }
                     }
+                    check(staging.renameTo(outputFile)) { "无法保存导出文件" }
+                } finally {
+                    staging.delete()
                 }
 
                 outputFile.absolutePath
@@ -140,6 +151,56 @@ object ExportChatHistory : ClickableFeature() {
 
     private fun getDisplayName(wxId: String): String {
         return runCatching { WeDatabaseApi.getDisplayName(wxId) }.getOrDefault(wxId)
+    }
+
+    private fun exportAsHtml(writer: FileWriter, wxIds: Set<String>) {
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        val database = WeDatabaseApi.db
+        val names = mutableMapOf<String, String>()
+        writer.write(
+            """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+            <title>聊天记录</title><style>
+            body{max-width:760px;margin:auto;padding:1rem;background:#f4f6f8;color:#1c2935;font:16px system-ui,sans-serif}
+            section{margin-bottom:2rem}h2{font-size:1.2rem}article{margin:.85rem 0;max-width:85%;width:fit-content}
+            article.self{margin-left:auto}small{display:block;color:#526575}
+            p{margin:.25rem 0;padding:.55rem .75rem;border-radius:.75rem;background:white;white-space:pre-wrap;overflow-wrap:anywhere}
+            .self p{background:#d9f4e4}
+            </style></head><body><main><h1>聊天记录</h1>""".trimIndent()
+        )
+        for (wxId in wxIds) {
+            check(WeDatabaseApi.isReady && WeDatabaseApi.db === database) { "微信账号已切换" }
+            val title = TextUtils.htmlEncode(getDisplayName(wxId))
+            writer.write("<section><h2>$title</h2>")
+            database.rawQuery(
+                "SELECT createTime, isSend, type, content FROM message WHERE talker = ? ORDER BY createTime, msgId",
+                arrayOf(wxId)
+            ).use { rows ->
+                while (rows.moveToNext()) {
+                    val timestamp = rows.getLong(0)
+                    val millis = if (timestamp in 1L until 10_000_000_000L) timestamp * 1000 else timestamp
+                    val time = dateFormat.format(Date(millis))
+                    val self = rows.getInt(1) == 1
+                    val type = MessageType.fromCode(rows.getInt(2))
+                    val raw = rows.getString(3).orEmpty()
+                    val senderId = raw.substringBefore(":\n", missingDelimiterValue = "")
+                        .takeIf { wxId.isGroupChatWxId && it.isNotEmpty() && it.length <= 128 && it.none(Char::isWhitespace) }
+                    val content = if (senderId != null) raw.stripWxId() else raw
+                    val text = if (type?.isText == true) content else "[${type?.displayName ?: "未知"}] ${content.take(100)}"
+                    val css = if (self) "self" else "received"
+                    val sender = when {
+                        self -> "我"
+                        senderId != null -> names.getOrPut(senderId) { TextUtils.htmlEncode(getDisplayName(senderId)) }
+                        else -> title
+                    }
+                    writer.write("<article class=\"$css\"><small>$time · $sender</small><p>${TextUtils.htmlEncode(text)}</p></article>")
+                }
+            }
+            writer.write("</section>")
+        }
+        check(WeDatabaseApi.isReady && WeDatabaseApi.db === database) { "微信账号已切换" }
+        writer.write("</main></body></html>")
     }
 
     private fun exportAsText(writer: FileWriter, wxIds: Set<String>) {
