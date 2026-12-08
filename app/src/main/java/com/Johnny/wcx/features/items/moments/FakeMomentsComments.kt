@@ -65,10 +65,10 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
         val fields = commentClass.fields.associateBy { it.name }
         val user = fields["username"] ?: fields["userName"] ?: error("找不到评论用户字段")
         val text = fields["content"] ?: fields["Content"] ?: error("找不到评论文本字段")
-        val name = fields["nickname"] ?: fields["nickName"]
+        val nicknameField = fields["nickname"] ?: fields["nickName"]
         val time = fields["createTime"] ?: fields["CreateTime"]
         val parse = SnsObject::class.reflekt().firstMethod {
-            name = "parseFrom"
+            this.name = "parseFrom"
             parameters(ByteArray::class)
             superclass()
         }.self.apply { isAccessible = true }
@@ -108,7 +108,7 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
                         if (displayComments.any { user.get(it) == comment.wxId && text.get(it) == localText }) continue
                         val item = commentConstructor.newInstance()
                         user.set(item, comment.wxId)
-                        name?.set(item, comment.name)
+                        nicknameField?.set(item, comment.name)
                         text.set(item, localText)
                         if (time != null) {
                             when (time.type) {
