@@ -196,17 +196,21 @@ internal object AIReplyAssistant {
         }
     }
 
+    private fun usageLabel(state: ReplyProfiles.State, id: String): String = buildList {
+        if (state.manual == id) add("长按回复")
+        if (state.auto == id) add("自动回复")
+        purposes.forEach { (purpose, label) -> if (AiConfig.providerId(purpose) == id) add(label) }
+    }.joinToString("、").ifEmpty { "暂未使用" }
+
     private fun confirmDelete(context: ComponentActivity, profile: ReplyProfiles.Provider, deleted: () -> Unit) {
         showComposeDialog(context) {
             var error by remember { mutableStateOf<String?>(null) }
             val state = remember { ReplyProfiles.read() }
-            val usage = listOfNotNull("长按回复".takeIf { state.manual == profile.id },
-                "自动回复".takeIf { state.auto == profile.id }) +
-                purposes.mapNotNull { (purpose, label) -> label.takeIf { AiConfig.providerId(purpose) == profile.id } }
+            val usage = usageLabel(state, profile.id)
             AlertDialogContent(
                 title = { Text("删除模型配置") },
                 text = { DefaultColumn(scrollable = true) {
-                    Text("删除「${profile.name}」？当前账号使用范围：${usage.joinToString("、").ifEmpty { "暂未使用" }}。其他账号若共用此配置也会受影响。")
+                    Text("删除「${profile.name}」？当前账号使用范围：${usage}。其他账号若共用此配置也会受影响。")
                     Text("删除后，使用此配置的模式将停止请求，需手动选择其他配置；不会自动切换模型。旧版迁移备份仍保留。")
                     error?.let { Text(it) }
                 } },
@@ -235,14 +239,11 @@ internal object AIReplyAssistant {
             var loading by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf<String?>(null) }
             var models by remember { mutableStateOf(profile?.models.orEmpty()) }
-            val usage = listOfNotNull(
-                "长按回复".takeIf { profile != null && state.manual == profile.id },
-                "自动回复".takeIf { profile != null && state.auto == profile.id },
-            ).joinToString("、").ifEmpty { "暂未使用" }
+            val usage = profile?.let { usageLabel(state, it.id) }
             AlertDialogContent(
                 title = { Text("模型配置") },
                 text = { DefaultColumn(scrollable = true) {
-                    Text("当前账号使用范围：${usage.joinToString("、").ifEmpty { "暂未使用" }}。其他账号若共用此配置也会受影响。API 和密钥修改会影响这些模式；模型可在各模式中单独选择。")
+                    if (usage != null) Text("当前账号使用范围：$usage。编辑服务和密钥也会影响共用配置的其他账号。")
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("配置名称") }, singleLine = true)
                     TextButton(onClick = { protocolMenu = true }) { Text("协议：${protocol.label} ▾") }
                     DropdownMenu(expanded = protocolMenu, onDismissRequest = { protocolMenu = false }) {
