@@ -1,7 +1,9 @@
 package com.Johnny.wcx.features.items.chat
 
 import android.content.Context
+import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ListView
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
@@ -151,6 +153,7 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
     private val groupMembersCache = ConcurrentHashMap<String, List<String>>()
 
     private var headerComposeView: ComposeView? = null
+    private var headerRoot: FrameLayout? = null
     private var headerListHost: Any? = null
 
     override fun onEnable() {
@@ -195,7 +198,8 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
         val view = headerComposeView ?: return
         val host = headerListHost ?: return
         // 宿主接口可能不存在；即使移除失败也要丢弃引用，否则后续无法重建分组栏。
-        invokeHeaderMethod(host, "removeHeaderView", view)
+        headerRoot?.let { invokeHeaderMethod(host, "removeHeaderView", it) }
+        headerRoot = null
         view.disposeComposition()
         headerComposeView = null
         headerListHost = null
@@ -300,12 +304,24 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                     }
                 }
             }
-        if (!invokeHeaderMethod(host, "addHeaderView", composeView)) {
+        val header = object : FrameLayout(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+            override fun onTouchEvent(event: MotionEvent) = true
+        }
+        header.addView(composeView, FrameLayout.LayoutParams(-1, -2))
+        if (!invokeHeaderMethod(host, "addHeaderView", header)) {
             // 挂载失败时释放刚创建的 ComposeView，避免它永久脱离视图树。
             composeView.disposeComposition()
             return
         }
         headerComposeView = composeView
+        headerRoot = header
         headerListHost = host
         if (hadPredicate) WeConversationApi.reloadConversations()
         WeLogger.i(TAG, "分组栏已插入: ${host.javaClass.name}")
@@ -443,6 +459,27 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
         // No DB writes: reloadConversations re-runs the list query on the main thread, and our
         // query hook injects the new filter, so the visible rows change without touching any row.
         WeConversationApi.reloadConversations()
+        val header = headerRoot ?: return
+        header.post {
+            if (header === headerRoot && header.isAttachedToWindow) anchorHeader(header)
+        }
+    }
+
+    // 只调整分组栏所在的会话列表，避免切换分组重新布局时误触下拉「最近」。
+    private fun anchorHeader(header: View) {
+        var row = header
+        while (true) {
+            val parent = row.parent as? View ?: return
+            if (parent.javaClass.simpleName == "ConversationRecyclerView") {
+                runCatching {
+                    val pos = parent.javaClass.getMethod("getChildAdapterPosition", View::class.java)
+                        .invoke(parent, row) as Int
+                    if (pos >= 0) parent.javaClass.getMethod("setSelectionWithOffset", Integer.TYPE).invoke(parent, pos)
+                }
+                return
+            }
+            row = parent
+        }
     }
 
     /**

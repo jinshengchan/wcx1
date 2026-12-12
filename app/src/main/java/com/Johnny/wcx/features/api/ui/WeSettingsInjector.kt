@@ -202,9 +202,17 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             injectLegacy()
         }.onFailure { WeLogger.w(TAG, "failed to inject into legacy settings") }
 
+        ensureModernEntry()
+    }
+
+    private var modernInstalled = false
+
+    @Synchronized
+    internal fun ensureModernEntry() {
+        if (!isActive || modernInstalled) return
         runCatching {
             injectModern()
-        }.onFailure { WeLogger.w(TAG, "failed to inject into modern settings") }
+        }.onFailure { WeLogger.w(TAG, "failed to inject into modern settings", it) }
     }
 
     override fun onDisable() {
@@ -287,8 +295,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     private lateinit var mGetSwitchProperty: String
 
     private fun resolveMethodNames() {
-        if (::mGetPageGroupItemClass.isInitialized) return
-
         // this is only used for resolving method names, so we'll hard-code SettingGroupAccountInfo
         SettingGroupAccountInfo::class.java.declaredMethods.run {
             mGetPageGroupItemClass = first { m -> m.returnType == Class::class.java }.name
@@ -355,7 +361,15 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 }
             }
         }
+        // install 会注册常驻回调。只允许在之前的 DEX 解析阶段重试。
+        modernInstalled = true
         settingsManager.install()
+    }
+
+    private fun consumeOpenRequest(intent: Intent?): Boolean {
+        intent?.getStringExtra(BuildConfig.TAG) ?: return false
+        intent.removeExtra(BuildConfig.TAG)
+        return true
     }
 
     private fun hookLauncherUi() {
@@ -364,11 +378,10 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 .hookBefore {
                     try {
                         val activity = thisObject as Activity
-                        val intent = activity.intent ?: return@hookBefore
-                        intent.getStringExtra(BuildConfig.TAG) ?: return@hookBefore
+                        if (!consumeOpenRequest(activity.intent)) return@hookBefore
                         // wait for resources & theme to init
                         Handler(Looper.getMainLooper()).postDelayed({
-                            openSettingsDialog(activity)
+                            if (!activity.isFinishing && !activity.isDestroyed) openSettingsDialog(activity)
                         }, 500)
                     } catch (e: Throwable) {
                         WeLogger.e(TAG, "hookLauncherUi onCreate 异常", e)
@@ -379,8 +392,7 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 .hookBefore {
                     try {
                         val activity = thisObject as Activity
-                        val intent = activity.intent ?: return@hookBefore
-                        intent.getStringExtra(BuildConfig.TAG) ?: return@hookBefore
+                        if (!consumeOpenRequest(args.firstOrNull() as? Intent)) return@hookBefore
                         openSettingsDialog(activity)
                     } catch (e: Throwable) {
                         WeLogger.e(TAG, "hookLauncherUi onNewIntent 异常", e)

@@ -575,13 +575,12 @@ fun isHomePageActive(act: Activity): Boolean = try {
                 val n = v.javaClass.name
                 // 微信 Tab 独有特征：主会话列表（聊天列表）。通讯录/发现/我 Tab 顶栏也有
                 // ActionBar，仅靠 ActionBar 会全部误判；以会话列表屏幕可见为准。
-                if (n == "com.tencent.mm.ui.conversation.ConversationListView") {
+                if (n == "com.tencent.mm.ui.conversation.ConversationListView" || n.endsWith(".ConversationRecyclerView")) {
                     var onScreen = false
                     if (v.isAttachedToWindow && v.isShown) {
                         val r = android.graphics.Rect()
                         onScreen = v.getGlobalVisibleRect(r) && r.width() > 80 && r.height() > 80
                     }
-                    runCatching { diagFile("CONV v=$n onScreen=$onScreen attached=${v.isAttachedToWindow} shown=${v.isShown}") }
                     if (onScreen) {
                         found = true
                         return
@@ -921,7 +920,7 @@ private fun isHomeTabClass(className: String): Boolean {
         }
         val btn = triggerButtonView
         if (btn != null) {
-            val hidden = !home || panelRootView != null || gestureState != GESTURE_IDLE
+            val hidden = !home || panelRootView != null || gestureState == GESTURE_DRAGGING
             val target = if (hidden) View.GONE else View.VISIBLE
             if (btn.visibility != target) btn.visibility = target
         }

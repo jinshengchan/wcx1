@@ -97,7 +97,6 @@ import java.lang.reflect.Proxy
 import java.text.Collator
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.nio.file.Path
 import kotlin.io.path.div
 import kotlin.io.path.exists
@@ -314,13 +313,14 @@ object ConversationAggregation : ClickableFeature(),
     // member-row writes and debounce a lightweight summary recompute so the homepage folder
     // row tracks its members in real time.
     private const val REFRESH_DEBOUNCE_MS = 250L
-    private val REFRESH_TASK_TOKEN = Any()
+    private val refreshTask = Runnable { doRefreshFolderSummaries() }
+    @Volatile private var nextResumeSync = 0L
     private val RECONCILE_TASK_TOKEN = Any()
     private const val SQLITE_BIND_CHUNK_SIZE = 900
     private val pendingRefreshMembers = ConcurrentHashMap.newKeySet<String>()
     private val pendingRefreshLock = Any()
     private val folderWriteLock = Any()
-    private val refreshAllFolders = AtomicBoolean(false)
+    private var refreshAllFolders = false
 
     @Volatile
     private var folderAvatarSnapshot: FolderAvatarSnapshot? = null
@@ -421,10 +421,17 @@ object ConversationAggregation : ClickableFeature(),
         WeLogger.i(TAG, "account/database switched, re-syncing folders to new database")
         runCatching {
             // 配置按账号隔离：db 变化说明账号已切换，清缓存按新账号重新加载
-            foldersCache = null
-            foldersCacheWxid = null
-            folderMembersCache.clear()
-            folderAvatarSnapshot = null
+            clearPendingRefresh()
+            synchronized(folderWriteLock) {
+                foldersCache = null
+                foldersCacheWxid = null
+                folderSchemaReady = null
+                folderMembersCache.clear()
+                folderAvatarSnapshot = null
+                membersByFolder = emptyMap()
+                folderByMember = emptyMap()
+                nextResumeSync = 0L
+            }
             if (WeDatabaseApi.isReady && isFolderSchemaReady()) {
                 syncFoldersToDatabase()
                 WeConversationApi.reloadConversations()
@@ -684,18 +691,18 @@ object ConversationAggregation : ClickableFeature(),
 
     private fun scheduleRefresh(username: String?) {
         val handler = refreshHandler ?: return
-        if (loadFolders().isEmpty()) return
-        if (username == null) {
-            refreshAllFolders.set(true)
-        } else {
-            synchronized(pendingRefreshLock) { pendingRefreshMembers += username }
+        // 固定第一条消息的刷新时刻，持续来消息时也能更新摘要。
+        synchronized(pendingRefreshLock) {
+            if (refreshHandler !== handler || foldersCache?.isEmpty() == true) return
+            if (username == null) refreshAllFolders = true else pendingRefreshMembers += username
+            if (!handler.hasCallbacks(refreshTask)) handler.postDelayed(refreshTask, REFRESH_DEBOUNCE_MS)
         }
-        handler.removeCallbacksAndMessages(REFRESH_TASK_TOKEN)
-        handler.postAtTime(
-            ::doRefreshFolderSummaries,
-            REFRESH_TASK_TOKEN,
-            SystemClock.uptimeMillis() + REFRESH_DEBOUNCE_MS
-        )
+    }
+
+    private fun clearPendingRefresh() = synchronized(pendingRefreshLock) {
+        refreshHandler?.removeCallbacks(refreshTask)
+        pendingRefreshMembers.clear()
+        refreshAllFolders = false
     }
 
     private fun doRefreshFolderSummaries() {
@@ -703,17 +710,23 @@ object ConversationAggregation : ClickableFeature(),
         val handler = refreshHandler ?: return
         if (handler.looper.thread !== Thread.currentThread()) return
         val database = WeDatabaseApi.db
-        val folders = loadFolders()
-        if (folders.isEmpty()) return
-        val changedMembers = synchronized(pendingRefreshLock) {
-            pendingRefreshMembers.toSet().also { pendingRefreshMembers.clear() }
+        val (changedMembers, refreshAll) = synchronized(pendingRefreshLock) {
+            val changes = pendingRefreshMembers.toSet() to refreshAllFolders
+            pendingRefreshMembers.clear()
+            refreshAllFolders = false
+            changes
         }
-        val refreshAll = refreshAllFolders.getAndSet(false)
+        if (!refreshAll && changedMembers.isEmpty()) return
+        val folders = loadFolders()
+        if (folders.isEmpty() || WeDatabaseApi.db !== database) return
 
         // A custom SQL rule may depend on any rconversation column. Reconcile it before using the
         // reverse index, because this write may have changed membership rather than just a summary.
-        if (folders.any { it.type == FolderType.SQL } ||
-            changedMembers.any { it !in folderByMember } && folders.any { it.type != FolderType.MANUAL }
+        val groups = folders.any { it.type == FolderType.PRESET_GROUPS }
+        val officials = folders.any { it.type == FolderType.PRESET_OFFICIALS }
+        if (folders.any { it.type == FolderType.SQL } || refreshAll && (groups || officials) ||
+            changedMembers.any { it !in folderByMember &&
+                (groups && it.endsWith("@chatroom") || officials && it.startsWith("gh_")) }
         ) {
             reconcileFolders(folders)
             return
@@ -792,8 +805,8 @@ object ConversationAggregation : ClickableFeature(),
         handler?.removeCallbacksAndMessages(null)
         refreshThread?.quitSafely()
         refreshThread = null
-        synchronized(pendingRefreshLock) { pendingRefreshMembers.clear() }
-        refreshAllFolders.set(false)
+        clearPendingRefresh()
+        nextResumeSync = 0L
     }
 
     override fun onQuery(sql: String): String? {
@@ -815,7 +828,7 @@ object ConversationAggregation : ClickableFeature(),
 
     private fun hookMainUiRefresh() {
         MainUI::class.reflekt().firstMethod("onResume").hookAfter {
-            syncFoldersToDatabase()
+            if (SystemClock.elapsedRealtime() >= nextResumeSync) syncFoldersToDatabase()
         }
     }
 
@@ -1974,6 +1987,7 @@ object ConversationAggregation : ClickableFeature(),
                         folderMembersCache[folderId] = members
                     }
                     folderAvatarSnapshot = FolderAvatarSnapshot(database, avatars)
+                    nextResumeSync = SystemClock.elapsedRealtime() + 30_000L
                     reload = databaseChanged || avatars != previousAvatars
                 }
 

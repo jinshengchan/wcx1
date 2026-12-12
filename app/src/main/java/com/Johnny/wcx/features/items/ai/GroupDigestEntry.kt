@@ -50,7 +50,7 @@ import com.Johnny.wcx.ui.utils.setLifecycleOwner
 import com.Johnny.wcx.utils.WeLogger
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
-import com.tencent.mm.ui.LauncherUI
+import com.Johnny.wcx.utils.android.getTopMostActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -74,7 +74,7 @@ internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
             if (application == null) {
                 app.registerActivityLifecycleCallbacks(this)
                 application = app
-                LauncherUI.getInstance()?.takeIf { it.hasWindowFocus() }?.let(::onActivityResumed)
+                getTopMostActivity()?.let(::onActivityResumed)
             }
         }
     }
@@ -89,6 +89,7 @@ internal object GroupDigestEntry : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityResumed(activity: Activity) {
         if (activity.javaClass.name != "com.tencent.mm.ui.LauncherUI") return
+        if (activity.isFinishing || activity.isDestroyed) return
         if (host === activity && entry?.parent != null) return
         runCatching { attach(activity) }.onFailure { error ->
             WeLogger.e(TAG, "Failed to attach the AI overview entry", error)

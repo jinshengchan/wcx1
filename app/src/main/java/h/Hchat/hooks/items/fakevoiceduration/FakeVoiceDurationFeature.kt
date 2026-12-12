@@ -87,10 +87,26 @@ private class FakeVoiceDurationRuntime(
         if (installed) return true
         return runCatching {
             val method = locateRecorderDurationMethod() ?: return false
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            val stop = method.declaringClass.declaredMethods.singleOrNull {
+                it.name == "stop" && it.parameterCount == 0 && it.returnType == Boolean::class.javaPrimitiveType
+            } ?: return false
+            val stopping = ThreadLocal<Any>()
+            HookRegistry.get().hook(stop, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    stopping.set(param.thisObject)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    stopping.remove()
+                }
+            })
+            HookRegistry.get().hook(method, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (stopping.get() !== param.thisObject) return
+                    stopping.remove()
+                    if ((param.result as? Long ?: 0L) <= 0L) return
                     if (!FakeVoiceDurationFeature.isEnabled(context.hostContext())) return
-                    param.result = FakeVoiceDurationFeature.durationMillis(context.hostContext()).toLong()
+                    val duration = FakeVoiceDurationFeature.durationMillis(context.hostContext()).toLong()
+                    if (duration > 0L) param.result = duration
                 }
             })
             installed = true

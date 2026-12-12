@@ -19,6 +19,7 @@ import com.Johnny.wcx.ai.AiProfileStore
 import com.Johnny.wcx.features.api.ui.WeContactPrefsScreenApi
 import com.Johnny.wcx.features.core.ApiFeature
 import com.Johnny.wcx.features.core.Feature
+import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.ui.content.AlertDialogContent
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.currentWxId
@@ -29,12 +30,13 @@ import com.Johnny.wcx.utils.strings.isGroupChatWxId
 object AiProfileContactEntries : ApiFeature(), WeContactPrefsScreenApi.IContactInfoProvider {
     private const val KEY_TAGS = "wcx_ai_tags"
     private const val KEY_MEMORIES = "wcx_ai_memories"
+    var entryEnabled by WePrefs.prefOption("ai_contact_entry_enabled", true)
 
     override fun onEnable() = WeContactPrefsScreenApi.addProvider(this)
     override fun onDisable() = WeContactPrefsScreenApi.removeProvider(this)
 
     override fun getContactInfoItem(activity: Activity): List<WeContactPrefsScreenApi.PreferenceItem> {
-        if (!AiConfig.isMasterEnabled) return emptyList()
+        if (!AiConfig.isMasterEnabled || !entryEnabled) return emptyList()
         val profile = readyProfile(activity) ?: return emptyList()
         return listOf(
             WeContactPrefsScreenApi.PreferenceItem(KEY_TAGS, "AI 标签", "${profile.tags.size} 个"),
@@ -43,8 +45,8 @@ object AiProfileContactEntries : ApiFeature(), WeContactPrefsScreenApi.IContactI
     }
 
     override fun onItemClick(activity: Activity, key: String): Boolean {
-        if (!AiConfig.isMasterEnabled) return false
         if (key != KEY_TAGS && key != KEY_MEMORIES) return false
+        if (!AiConfig.isMasterEnabled || !entryEnabled) return false
         val profile = readyProfile(activity)
         if (profile == null) {
             showToast(activity, "这位好友还没有 AI 档案")

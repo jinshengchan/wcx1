@@ -32,7 +32,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /** Message types used by the business modules adapted from AARCNoa/zhiyou (GPL-3.0). */
 internal object AiConfig {
     private const val MASTER_KEY = "ai_workbench_master_enabled"
-    private val compatibilityParameters = setOf("thinking", "reasoning_effort", "max_tokens")
+    private val compatibilityParameters = setOf("thinking", "reasoning_effort", "max_tokens", "temperature")
     val isMasterEnabled: Boolean get() = WePrefs.getBoolOrDef(MASTER_KEY, false)
 
     fun setMasterEnabled(enabled: Boolean) {

@@ -35,8 +35,18 @@ object FakeVoiceDuration : ClickableFeature(), IResolveDex {
     private const val MAX_DURATION_SEC = 60
 
     override fun onEnable() {
-        methodVoiceRecorderGetLength.hookBefore {
-            result = getFakeDurationMs()
+        val recorder = methodVoiceRecorderGetLength.method.declaringClass
+        val stop = recorder.declaredMethods.singleOrNull {
+            it.name == "stop" && it.parameterCount == 0 && it.returnType == Boolean::class.javaPrimitiveType
+        } ?: return
+        // UI 计时和手势判断也会读取录音时长，只处理 stop 内同一个录音器的第一次读取。
+        val stopping = ThreadLocal<Any>()
+        stop.hookBefore { thisObject?.let(stopping::set) }
+        stop.hookAfter { stopping.remove() }
+        methodVoiceRecorderGetLength.hookAfter {
+            if (thisObject == null || stopping.get() !== thisObject) return@hookAfter
+            stopping.remove()
+            if ((result as? Long ?: 0L) > 0L) getFakeDurationMs().takeIf { it > 0L }?.let { result = it }
         }
     }
 

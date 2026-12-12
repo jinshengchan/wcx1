@@ -37,6 +37,7 @@ import com.Johnny.wcx.ai.group.GroupDigestConfig
 import com.Johnny.wcx.ai.group.GroupDigestStore
 import com.Johnny.wcx.ai.group.GroupWorkReport
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.items.contacts.AiProfileContactEntries
 import com.Johnny.wcx.features.items.ai.GroupDigestEntry
 import com.Johnny.wcx.features.items.chat.AiAssistantMenus
 import com.Johnny.wcx.features.items.chat.AiToolSettings
@@ -85,6 +86,11 @@ internal fun AiAssistantSettings(context: Context, account: String?, enabled: Bo
             AiSettingSwitch("双击回复建议", doubleTap) { doubleTap = it; AiToolSettings.doubleTapEnabled = it }
             var groupEntry by remember { mutableStateOf(GroupDigestEntry.entryEnabled) }
             AiSettingSwitch("首页 AI 总览入口", groupEntry) { groupEntry = it; GroupDigestEntry.entryEnabled = it }
+            var contactEntry by remember { mutableStateOf(AiProfileContactEntries.entryEnabled) }
+            AiSettingSwitch("好友资料页显示 AI 标签和记忆", contactEntry) {
+                contactEntry = it
+                AiProfileContactEntries.entryEnabled = it
+            }
             var alerts by remember { mutableStateOf(AiImportantAlerts.enabled) }
             AiSettingSwitch("重要信息提醒", alerts) { alerts = it; AiImportantAlerts.enabled = it }
             Text("从自动回复处理的来信中按规则提取期限、金额和地点，保存在本机。")

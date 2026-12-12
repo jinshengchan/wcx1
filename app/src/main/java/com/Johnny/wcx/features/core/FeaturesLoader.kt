@@ -29,6 +29,7 @@ object FeaturesLoader {
 
     internal fun activateResolvedFeatures(items: List<IResolveDex>) {
         if (!TargetProcesses.isInMain) return
+        if (items.any { it === WeSettingsInjector }) WeSettingsInjector.ensureModernEntry()
         for (feature in listOf(FloatingChatFooter, FloatingChatHeader)) {
             if (items.any { it === feature } && !feature.isActive) {
                 runCatching { feature.startup() }

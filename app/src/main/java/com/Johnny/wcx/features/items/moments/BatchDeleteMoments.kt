@@ -795,6 +795,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
 
     // ── 数据结构 ──────────────────────────────────────────────────────────────
     data class MomentItem(
+        val owner: String,
         val snsId: Long,
         val createTime: Long,
         val createTimeText: String,
@@ -846,12 +847,23 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
     private fun hookOpResult() {
         methodOpOnGYNetEnd.hookAfter {
             val snsId = pendingScenes.remove(thisObject) ?: return@hookAfter
-            val json = args.getOrNull(2) as? JSONObject
-            val errType = args.getOrNull(0) as? Int
-            val retCode = if (errType == 0) json?.optInt("retcode", -1) ?: -1 else -1
-            WeLogger.i(TAG, "NetSceneSnsObjectOp result: errType=$errType retcode=$retCode snsId=$snsId")
-            deleteResults[snsId] = retCode
+            deleteResults[snsId] = opResult(args) ?: UNKNOWN_RESPONSE
         }
+    }
+
+    private const val UNKNOWN_RESPONSE = Int.MIN_VALUE
+
+    private fun opResult(args: Array<out Any?>): Int? {
+        val first = args.getOrNull(0) as? Int ?: return null
+        val json = args.getOrNull(2) as? JSONObject
+        if (json != null) {
+            if (first != 0) return null
+            return json.opt("retcode")?.toString()?.toIntOrNull()
+        }
+        // 8.0.81 的首参是请求编号。网络失败不代表操作参数不匹配，禁止换参数重发。
+        if (args.size != 6 || (args[3] !is String && args[3] != null) ||
+            (args[5] !is ByteArray && args[5] != null)) return null
+        return if (args[1] == 0 && args[2] == 0) 0 else null
     }
 
     private fun findSnsOpConstructor(cls: Class<*>): Constructor<*>? {
@@ -891,9 +903,39 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
 
     internal fun loadMyMomentsForExport(sinceSeconds: Long): List<MomentItem> = loadOwnMoments(sinceSeconds)
 
+    /** 日历只读时间线，不让多作者结果进入自己的导出、删除队列。 */
+    internal fun loadTimelineDay(account: String, start: Long, end: Long): List<DayPost> {
+        check(account.isNotBlank() && account == WeApi.selfWxId && start < end)
+        val storage = checkNotNull(resolveSnsInfoStorage())
+        val db = checkNotNull(findDbIn(storage, 0))
+        val dao = resolveSnsDao(storage, cache = false)
+        val sql = "SELECT snsId,userName,createTime,content FROM SnsInfo " +
+            "WHERE (sourceType & 2) != 0 AND createTime >= ? AND createTime < ? ORDER BY createTime DESC"
+        val authors = mutableMapOf<String, String>()
+        val posts = mutableListOf<DayPost>()
+        checkNotNull(querySns(sql, arrayOf(start.toString(), end.toString()), db, allowFallback = false)).use { c ->
+            while (c.moveToNext()) {
+                check(WeApi.selfWxId == account)
+                val id = c.getLong(0)
+                val user = c.getString(1)?.takeIf { it.isNotBlank() } ?: continue
+                if (id == 0L) continue
+                val author = authors.getOrPut(user) { runCatching { WeDatabaseApi.getDisplayName(user) }.getOrDefault(user) }
+                val xml = runCatching { c.getBlob(3)?.toString(Charsets.UTF_8) }.getOrNull()
+                val info = dao?.let { runCatching { snsInfoOf(it, id) }.getOrNull() }
+                val body = momentBody(xml, runCatching { snsInfoText(info) }.getOrDefault(""))
+                val urls = runCatching { snsInfoMediaList(info)?.mapNotNull(::pickMediaUrl2) }.getOrNull()
+                    .orEmpty().ifEmpty { extractImageUrlsFromXml(xml, 9) }
+                posts += DayPost(author, c.getLong(2), body.ifBlank { summarizeKind(xml) },
+                    urls.mapNotNull(::timelineMediaUrl).distinct().take(9))
+            }
+        }
+        check(WeApi.selfWxId == account)
+        return posts
+    }
+
     private fun loadOwnMoments(exportSince: Long?): List<MomentItem> {
         val self = WeApi.selfWxId
-        if (self.isNullOrEmpty()) {
+        if (self.isNullOrBlank()) {
             WeLogger.w(TAG, "selfWxId 为空，无法枚举朋友圈")
             return emptyList()
         }
@@ -909,22 +951,18 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
         if (exporting) check("userName" in cols && "createTime" in cols) { "当前微信版本无法确认朋友圈归属" }
         if (cols.isEmpty()) return emptyList()
 
-        val hasUser = "userName" in cols
-        val hasTime = "createTime" in cols
-        if (!hasTime) {
-            WeLogger.w(TAG, "SnsInfo 缺少 createTime 列，无法按时间筛选")
+        if ("userName" !in cols || "createTime" !in cols) {
+            WeLogger.w(TAG, "无法确认朋友圈归属或时间，停止枚举")
             return emptyList()
         }
 
         val where = buildString {
-            append(" WHERE ")
-            if (hasUser) append("userName = ?")
-            else append("1=1")
+            append(" WHERE userName = ?")
             if (exporting) append(" AND createTime >= ?")
         }
 
         val sql = "SELECT snsId, createTime, type, content FROM SnsInfo$where ORDER BY createTime DESC"
-        val args = if (exportSince != null) arrayOf(self, exportSince.toString()) else if (hasUser) arrayOf(self) else null
+        val args = if (exportSince != null) arrayOf(self, exportSince.toString()) else arrayOf(self)
 
         // 详情页要的 localId、以及正文 ContentDesc，都得走 SnsInfo 对象；
         // SnsInfo 由 DAO（f2）按 snsId 查出来，DAO 用 storage 构造。
@@ -946,7 +984,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                 if (iSnsId < 0 || iTime < 0) return@use
 
                 while (c.moveToNext()) {
-                    if (exporting) check(WeApi.selfWxId == self) { "微信账号已切换" }
+                    check(WeApi.selfWxId == self) { "微信账号已切换" }
                     val snsId = c.getLong(iSnsId)
                     if (snsId == 0L) continue
                     val createTime = c.getLong(iTime)
@@ -1019,6 +1057,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
 
                     result.add(
                         MomentItem(
+                            owner = self,
                             snsId = snsId,
                             createTime = createTime,
                             createTimeText = formatTime(createTime),
@@ -1036,6 +1075,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
         }.onFailure {
             if (exporting) throw it
             WeLogger.e(TAG, "枚举朋友圈失败", it)
+            return emptyList()
         }
         if (exporting) return result
 
@@ -1217,6 +1257,11 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             onProgress(0, 0, "没有符合条件的朋友圈")
             return false
         }
+        val owner = items.first().owner
+        if (owner.isBlank() || owner != WeApi.selfWxId || items.any { it.owner != owner }) {
+            onProgress(0, items.size, "账号已切换，请重新读取朋友圈")
+            return false
+        }
         if (!running.compareAndSet(false, true)) {
             onProgress(0, items.size, "已有删除任务在执行")
             return false
@@ -1251,7 +1296,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                 var startIndex = 0
                 if (resolvedOpType < 0 && queue.isNotEmpty()) {
                     onProgress(0, queue.size, "正在自动识别删除参数…")
-                    val probed = probeOpType(ctor, queue.first().snsId)
+                    val probed = probeOpType(ctor, queue.first().snsId, owner)
                     if (probed > 0) {
                         resolvedOpType = probed
                         success++
@@ -1279,8 +1324,9 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
                     }
                     if (index > 0) sleepSafe(options.intervalMs)
 
-                    if (cancelRequested) {
+                    if (cancelRequested || !isActive || WeApi.selfWxId != owner) {
                         cancelled = true
+                        cancelRequested = true
                         return@forEachIndexed
                     }
 
@@ -1324,8 +1370,9 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
     }
 
     /** 试删一条，依次尝试候选 opType，成功返回该值。 */
-    private fun probeOpType(ctor: Constructor<*>, snsId: Long): Int {
+    private fun probeOpType(ctor: Constructor<*>, snsId: Long, owner: String): Int {
         for (candidate in intArrayOf(1, 2, 3)) {
+            if (cancelRequested || !isActive || WeApi.selfWxId != owner) return -1
             deleteResults.clear()
             var scene: Any? = null
             val sent = runCatching {
@@ -1339,13 +1386,14 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             }
             if (!sent) {
                 scene?.let { pendingScenes.remove(it) }
-                continue
+                return -1
             }
             val deadline = System.currentTimeMillis() + 10_000
             var receivedResponse = false
             while (System.currentTimeMillis() < deadline) {
                 val ret = deleteResults.remove(snsId)
                 if (ret != null) {
+                    if (ret == UNKNOWN_RESPONSE) return -1
                     receivedResponse = true
                     if (ret == 0) {
                         scene?.let { pendingScenes.remove(it) }
@@ -1392,6 +1440,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             while (System.currentTimeMillis() < deadline) {
                 val ret = deleteResults.remove(snsId)
                 if (ret != null) {
+                    if (ret == UNKNOWN_RESPONSE) return null
                     WeLogger.i(TAG, "删除 snsId=$snsId retcode=$ret")
                     return ret == 0
                 }
@@ -1804,7 +1853,7 @@ object BatchDeleteMoments : ClickableFeature(), IResolveDex {
             }
             val request = okhttp3.Request.Builder()
                 .url(url)
-                .header("Referer", "https://servicewechat.com/")
+                .header("Referer", "https://wx.qq.com/")
                 .header(
                     "User-Agent",
                     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +

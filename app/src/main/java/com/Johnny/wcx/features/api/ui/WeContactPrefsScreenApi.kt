@@ -72,7 +72,7 @@ object WeContactPrefsScreenApi : ApiFeature() {
             it.reflekt().apply {
                 firstMethod { name = "initView" }
                     .hookAfter {
-                        val adapterInstance = adapterField.get(thisObject as Activity)
+                        val adapterInstance = runCatching { adapterField.get(thisObject) }.getOrNull() ?: return@hookAfter
 
                         // 先收集所有 provider 的条目，再按「注入区置顶」标记稳定排序：
                         // 标记过的排最前，其余保持 providers 的顺序。
@@ -123,8 +123,8 @@ object WeContactPrefsScreenApi : ApiFeature() {
                 firstMethod {
                     name = "onPreferenceTreeClick"
                 }.hookBefore {
-                    val preference = args[1] ?: return@hookBefore
-                    val key = prefKeyField.get(preference) as? String ?: return@hookBefore
+                    val preference = args.getOrNull(1) ?: return@hookBefore
+                    val key = runCatching { prefKeyField.get(preference) as? String }.getOrNull() ?: return@hookBefore
                     for (provider in providers) {
                         try {
                             if (provider.onItemClick(thisObject as Activity, key)) {
