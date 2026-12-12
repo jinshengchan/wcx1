@@ -1125,8 +1125,7 @@ object ConversationAggregation : ClickableFeature(),
 
     // Resolves the long-pressed conversation's username from the menu-create listener WeChat passes
     // into MMPopupMenu.showMenu. Chain: createListener -> its OnItemLongClickListener -> the
-    // container fragment -> its list adapter -> adapter.getItem(position) (an rconversation row) ->
-    // its field_username (kept unobfuscated by WeChat's auto-DB ORM).
+    // container fragment -> its list adapter -> adapter.getItem(position) -> conversation key.
     private fun extractFolderTalker(createListener: Any, position: Int): String? {
         val longClickListener = createListener.reflekt()
             .firstFieldOrNull { type { it isSubclassOf AdapterView.OnItemLongClickListener::class } }
@@ -1143,9 +1142,7 @@ object ConversationAggregation : ClickableFeature(),
         if (position < 0 || position >= adapter.count) return null
         val conversation = adapter.getItem(position) ?: return null
 
-        return conversation.reflekt()
-            .firstFieldOrNull { name = "field_username"; superclass() }
-            ?.get() as? String
+        return WeConversationApi.talkerOf(conversation)
     }
 
     private fun hookSqliteWrapperQuery() {

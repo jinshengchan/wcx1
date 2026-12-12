@@ -225,15 +225,7 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
                         .invoke(position)
                 }.getOrNull()
 
-                // 8.0.81 的会话包装对象通过 getKey 提供用户名，旧版仍可读字段。
-                val talker = conversation?.let { model ->
-                    runCatching { model.javaClass.getMethod("getKey").invoke(model) as? String }
-                        .getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
-                            model.reflekt()
-                                .firstFieldOrNull { name = "field_username"; superclass() }
-                                ?.get() as? String
-                    }.getOrNull()
-                }
+                val talker = conversation?.let(WeConversationApi::talkerOf)
                 if (talker.isNullOrBlank() || talker == "message_fold") {
                     states[view]?.get()?.let { state ->
                         resetRow(state)

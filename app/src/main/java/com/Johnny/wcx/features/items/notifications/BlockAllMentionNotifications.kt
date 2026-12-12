@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.features.api.core.WeApi
+import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.core.WeDatabaseListenerApi
 import com.Johnny.wcx.features.api.core.models.MessageInfo
 import com.Johnny.wcx.features.api.ui.WeConversationListViewApi
@@ -19,7 +20,6 @@ import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.TargetProcesses
 import com.Johnny.wcx.utils.collections.LruCache
 import com.Johnny.wcx.utils.strings.isGroupChatWxId
-import dev.ujhhgtg.reflekt.reflekt
 
 @Feature(
     name = "屏蔽@全体成员提醒",
@@ -37,8 +37,7 @@ object BlockAllMentionNotifications : SwitchFeature(), WeDatabaseListenerApi.IIn
     private data class RecentMention(val body: String, val account: String, val at: Long)
     private val recentMentions = LruCache<String, RecentMention>(maxLimit = 32)
     private val conversationListener = WeConversationListViewApi.IBindViewListener { _, row, conversation, _ ->
-        val talker = conversation.reflekt().firstFieldOrNull { name = "field_username"; superclass() }
-            ?.get() as? String
+        val talker = WeConversationApi.talkerOf(conversation)
         if (configuredEnabled && talker?.isGroupChatWxId == true) removeGroupLabel(row)
     }
 

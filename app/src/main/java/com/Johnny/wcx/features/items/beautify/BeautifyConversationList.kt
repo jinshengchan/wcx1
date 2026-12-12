@@ -100,7 +100,6 @@ object BeautifyConversationList : ClickableFeature() {
     private val rowStates = WeakHashMap<View, RowVisualState>()
     private val unreadAccessorCache = ConcurrentHashMap<Class<*>, UnreadAccessor>()
     private val unreadFailuresLogged = ConcurrentHashMap.newKeySet<Class<*>>()
-    private val usernameAccessorCache = ConcurrentHashMap<Class<*>, UnreadAccessor>()
     private val usernameFailuresLogged = ConcurrentHashMap.newKeySet<Class<*>>()
 
     private val bindListener = WeConversationListViewApi.IBindViewListener { _, row, conversation, context ->
@@ -118,7 +117,6 @@ object BeautifyConversationList : ClickableFeature() {
         WeConversationListViewApi.removeDividerOwner(this)
         rowStates.clear()
         unreadAccessorCache.clear()
-        usernameAccessorCache.clear()
         unreadFailuresLogged.clear()
         usernameFailuresLogged.clear()
     }
@@ -354,32 +352,13 @@ object BeautifyConversationList : ClickableFeature() {
     }
 
     private fun isPinnedConversation(conversation: Any): Boolean {
-        val modelClass = conversation.javaClass
-        val accessor = usernameAccessorCache.computeIfAbsent(modelClass, ::findUsernameAccessor)
-        if (accessor === UnreadAccessor.Missing) return false
+        val talker = WeConversationApi.talkerOf(conversation) ?: return false
         return try {
-            val talker = (accessor as UnreadAccessor.Field).get(conversation) as? String ?: return false
-            WeConversationApi.isPinned(talker)
+            talker != "message_fold" && WeConversationApi.isPinned(talker)
         } catch (error: Exception) {
-            logUsernameFailureOnce(modelClass, "could not read field_username", error)
+            logUsernameFailureOnce(conversation.javaClass, "could not read pinned state", error)
             false
         }
-    }
-
-    private fun findUsernameAccessor(modelClass: Class<*>): UnreadAccessor = try {
-        val field = modelClass.reflekt().firstFieldOrNull {
-            name = "field_username"
-            superclass()
-        } ?: run {
-            logUsernameFailureOnce(modelClass, "field_username is absent", null)
-            return UnreadAccessor.Missing
-        }
-        @Suppress("UNCHECKED_CAST")
-        val accessor = field as ReflectedField<Any>
-        UnreadAccessor.Field { conversation -> accessor.get(conversation) }
-    } catch (error: Exception) {
-        logUsernameFailureOnce(modelClass, "could not resolve field_username", error)
-        UnreadAccessor.Missing
     }
 
     private fun logUsernameFailureOnce(modelClass: Class<*>, message: String, error: Exception?) {

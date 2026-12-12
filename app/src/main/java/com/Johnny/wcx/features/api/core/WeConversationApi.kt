@@ -16,11 +16,31 @@ import com.Johnny.wcx.utils.strings.isGroupChatWxId
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 
 @Feature(name = "对话服务", categories = ["API"], description = "提供对话管理能力")
 object WeConversationApi : ApiFeature(), IResolveDex {
 
     private const val TAG = "WeConversationApi"
+
+    // 8.0.81 的会话包装对象使用 getKey，旧模型的 field_username 可能在父类中。
+    // 按类缓存读取方式，列表复用时仍读取当前实例，不能缓存用户名。
+    private val talkerReaders = ConcurrentHashMap<Class<*>, (Any) -> String?>()
+
+    internal fun talkerOf(model: Any): String? {
+        val read = talkerReaders.computeIfAbsent(model.javaClass) { type ->
+            val key = runCatching { type.getMethod("getKey").apply { isAccessible = true } }.getOrNull()
+            val field = generateSequence<Class<*>>(type) { it.superclass }.firstNotNullOfOrNull {
+                runCatching { it.getDeclaredField("field_username").apply { isAccessible = true } }.getOrNull()
+            }
+            if (key == null && field == null) WeLogger.w(TAG, "Unknown conversation model: ${type.name}")
+            return@computeIfAbsent { row ->
+                runCatching { key?.invoke(row) as? String }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runCatching { field?.get(row) as? String }.getOrNull()?.takeIf { it.isNotBlank() }
+            }
+        }
+        return read(model)
+    }
 
     internal val classConversationStorage by dexClass {
         // 两串在这个类里属于**不同方法**（PRAGMA 在构造器、rconversation 在多个查询方法），
