@@ -9,7 +9,6 @@ import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.core.ApiFeature
 import com.Johnny.wcx.features.core.Feature
 import org.json.JSONObject
-import java.util.LinkedList
 
 @Feature(name = "视频号分享菜单扩展", categories = ["API"], description = "为视频号分享菜单提供添加菜单项功能")
 object WeShortVideosShareMenuApi : ApiFeature(), IResolveDex {
@@ -86,13 +85,7 @@ object WeShortVideosShareMenuApi : ApiFeature(), IResolveDex {
         }
 
         methodOnSelectMenuItem1.hookBefore {
-            val menuItem = args[0] as android.view.MenuItem
-            val baseFinderFeed = thisObject.reflekt()
-                .firstField {
-                    type = "com.tencent.mm.plugin.finder.model.BaseFinderFeed"
-                }
-                .get()!!
-            handleOnSelectMenuItem(this, menuItem, baseFinderFeed)
+            handleOnSelectMenuItem(this, 0)
         }
 
         methodCreateMenu2.hookBefore {
@@ -101,9 +94,7 @@ object WeShortVideosShareMenuApi : ApiFeature(), IResolveDex {
         }
 
         methodOnSelectMenuItem2.hookBefore {
-            val menuItem = args[1] as android.view.MenuItem
-            val baseFinderFeed = args[0]
-            handleOnSelectMenuItem(this, menuItem, baseFinderFeed)
+            handleOnSelectMenuItem(this, 1)
         }
 
         methodCreateMenu3.hookBefore {
@@ -112,13 +103,7 @@ object WeShortVideosShareMenuApi : ApiFeature(), IResolveDex {
         }
 
         methodOnSelectMenuItem3.hookBefore {
-            val menuItem = args[0] as android.view.MenuItem
-            val baseFinderFeed = thisObject.reflekt()
-                .firstField {
-                    type = "com.tencent.mm.plugin.finder.model.BaseFinderFeed"
-                }
-                .get()!!
-            handleOnSelectMenuItem(this, menuItem, baseFinderFeed)
+            handleOnSelectMenuItem(this, 0)
         }
     }
 
@@ -136,50 +121,32 @@ object WeShortVideosShareMenuApi : ApiFeature(), IResolveDex {
 
     private fun handleOnSelectMenuItem(
         param: XC_MethodHook.MethodHookParam,
-        menuItem: android.view.MenuItem,
-        baseFinderFeed: Any
+        menuIndex: Int
     ) {
-        val itemId = menuItem.itemId
-        val finderItem = baseFinderFeed.reflekt()
-            .firstField {
+        val itemId = (param.args.getOrNull(menuIndex) as? android.view.MenuItem)?.itemId ?: return
+        val item = menuItems.values.flatten().firstOrNull { it.id == itemId } ?: return
+        val (mediaType, mediaList) = runCatching {
+            val feed = if (menuIndex == 1) param.args[0] else param.thisObject.reflekt().firstField {
+                type = "com.tencent.mm.plugin.finder.model.BaseFinderFeed"
+            }.get()
+            val finderItem = (feed ?: return).reflekt().firstField {
                 name = "feedObject"
                 superclass()
-            }
-            .get()!!
-        val mediaType = finderItem.reflekt()
-            .firstMethod {
-                name = "getMediaType"
-            }
-            .invoke()!! as Int
-        val mediaList = finderItem.reflekt()
-            .firstMethod {
-                name = "getMediaList"
-            }
-            .invoke() as LinkedList<*>
-        val mediaJsonList = mediaList.map { media ->
-            media.reflekt()
-                .firstMethod {
+            }.get() ?: return
+            val type = finderItem.reflekt().firstMethod { name = "getMediaType" }.invoke() as? Int ?: return
+            val list = finderItem.reflekt().firstMethod { name = "getMediaList" }.invoke() as? List<*>
+            type to list.orEmpty()
+        }.getOrNull() ?: return
+        val mediaJsonList = mediaList.filterNotNull().mapNotNull { media ->
+            runCatching {
+                media.reflekt().firstMethod {
                     name = "toJSON"
                     superclass()
-                }.invoke()!! as JSONObject
+                }.invoke() as? JSONObject
+            }.getOrNull()
         }
 
-        for (item in menuItems.values.flatten()) {
-            if (item.id == itemId) {
-                item.onClick(param, mediaType, mediaJsonList)
-                try {
-                    // 仅当原方法返回 void 时才设置 result = null
-                    if (param.method is java.lang.reflect.Method) {
-                        val returnType = (param.method as java.lang.reflect.Method).returnType
-                        if (returnType == Void.TYPE) {
-                            param.result = null
-                        }
-                    }
-                } catch (e: Throwable) {
-                    // 兜底异常捕获，防止单条 Hook 异常导致微信主线程崩溃
-                }
-                return
-            }
-        }
+        item.onClick(param, mediaType, mediaJsonList)
+        if ((param.method as? java.lang.reflect.Method)?.returnType == Void.TYPE) param.result = null
     }
 }

@@ -204,14 +204,7 @@ object VirtualVoipVideo : ClickableFeature(), IResolveDex {
                 if (!shouldInterceptCamera) return@hookAfter
                 val info = args[1] as? Camera.CameraInfo ?: return@hookAfter
 
-                if (isVideoPortrait) {
-                    val isFront = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
-                    info.orientation = if (isFront) 90 else 270
-                    WeLogger.i(TAG, "portrait video detected: forcing camera orientation to ${info.orientation}")
-                } else {
-                    info.orientation = 0
-                    WeLogger.i(TAG, "landscape video detected: forcing camera orientation to 0")
-                }
+                info.orientation = previewRotation(info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT)
                 info.facing = Camera.CameraInfo.CAMERA_FACING_BACK
                 WeLogger.i(TAG, "forcing camera facing to back")
             }
@@ -243,19 +236,11 @@ object VirtualVoipVideo : ClickableFeature(), IResolveDex {
             val key = args[0] as? CameraCharacteristics.Key<*>? ?: return@hookAfter
 
             if (key == CameraCharacteristics.SENSOR_ORIENTATION) {
-                if (isVideoPortrait) {
-                    camera2HookBypass.set(true)
-                    val characteristics = thisObject as? CameraCharacteristics
-                    val lensFacing = runCatching { characteristics?.get(CameraCharacteristics.LENS_FACING) }.getOrNull()
-                    camera2HookBypass.set(false)
-
-                    val isFront = lensFacing == CameraCharacteristics.LENS_FACING_FRONT
-                    result = if (isFront) 90 else 270
-                    WeLogger.i(TAG, "portrait video detected: forcing Camera2 SENSOR_ORIENTATION to $result")
-                } else {
-                    result = 0
-                    WeLogger.i(TAG, "landscape video detected: forcing Camera2 SENSOR_ORIENTATION to 0")
-                }
+                camera2HookBypass.set(true)
+                val characteristics = thisObject as? CameraCharacteristics
+                val lensFacing = runCatching { characteristics?.get(CameraCharacteristics.LENS_FACING) }.getOrNull()
+                camera2HookBypass.remove()
+                result = previewRotation(lensFacing == CameraCharacteristics.LENS_FACING_FRONT)
             } else if (key == CameraCharacteristics.LENS_FACING) {
                 WeLogger.i(TAG, "forcing lens facing to BACK")
                 result = CameraCharacteristics.LENS_FACING_BACK
@@ -513,6 +498,12 @@ object VirtualVoipVideo : ClickableFeature(), IResolveDex {
         }
     }
 
+    private fun previewRotation(front: Boolean): Int = when {
+        isVideoPortrait -> 0
+        front -> 90
+        else -> 270
+    }
+
     private val shouldInterceptCamera: Boolean
         get() = isVoipUiActive && (sourceType == "file" && VIDEO_PATH.toFile().exists() || sourceType == "stream" && streamUrl.isNotEmpty())
 
@@ -545,9 +536,9 @@ object VirtualVoipVideo : ClickableFeature(), IResolveDex {
             player.setSurface(surface)
             player.isLooping = type == "file"
             player.setVolume(0f, 0f)
-            player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             player.setOnPreparedListener { preparedPlayer ->
                 if (mediaPlayer !== preparedPlayer) return@setOnPreparedListener
+                runCatching { preparedPlayer.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING) }
                 runCatching {
                     preparedPlayer.start()
                     WeLogger.d(TAG, "virtual video playback started")

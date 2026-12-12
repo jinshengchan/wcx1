@@ -56,6 +56,7 @@ object RemoveLimitsDuringCalls : SwitchFeature(), IResolveDex {
         "isCameraUsing" to methodIsCameraUsing,
         "isVoiceUsing(1)" to methodIsVoiceUsing1,
         "isVoiceUsing(2)" to methodIsVoiceUsing2,
+        "checkInCall" to methodCheckInCall,
         "checkAppBrandVoiceUsing" to methodCheckAppBrandVoiceUsing,
         "checkAppBrandVoiceUsingAndShowToast" to methodCheckAppBrandVoiceUsing2,
         "checkAppBrandCameraUsing" to methodCheckAppBrandCameraUsing,
@@ -65,6 +66,16 @@ object RemoveLimitsDuringCalls : SwitchFeature(), IResolveDex {
         "checkAudioDeviceUsing" to methodCheckAudioDeviceUsing,
         "checkSpeakerUsing" to methodCheckSpeakerUsing,
     )
+
+    // 部分版本单独在播放语音前检查通话状态。资源编号只在设备占用类内匹配。
+    private val methodCheckInCall by dexMethod(allowFailure = true) {
+        matcher {
+            declaredClass { usingEqStrings(OC) }
+            usingNumbers(2131757773)
+            paramTypes("android.content.Context")
+            returnType = "boolean"
+        }
+    }
 
     private val methodIsMultiTalking1 by dexMethod(allowFailure = true) {
         matcher {
