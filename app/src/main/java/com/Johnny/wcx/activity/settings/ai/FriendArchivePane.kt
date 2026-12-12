@@ -67,23 +67,16 @@ internal fun FriendArchivePane(
     context: Context,
     account: String,
     friend: IWeContact?,
+    autoOnly: Boolean,
     select: (IWeContact?) -> Unit,
 ) {
-    var providerRevision by remember { mutableIntStateOf(0) }
-    AiProviderChoice(Purpose.FRIEND_PROFILE, providerRevision) {
-        changeAiProvider(context, account, Purpose.FRIEND_PROFILE, it) {
-            providerRevision++
-            AiAutoIncrementalScheduler.wake()
-        }
-    }
     if (friend == null) {
-        ManagedFriendArchives(context, account) { select(it) }
+        ManagedFriendArchives(context, account, autoOnly) { select(it) }
         return
     }
 
-    TextButton(onClick = { select(null) }) { Text("返回好友档案列表") }
     key(account, friend.wxId) {
-        FriendArchiveDetail(context, account, friend, providerRevision) { select(null) }
+        FriendArchiveDetail(context, account, friend, autoOnly) { select(null) }
     }
 }
 
@@ -92,7 +85,7 @@ private fun FriendArchiveDetail(
     context: Context,
     account: String,
     friend: IWeContact,
-    providerRevision: Int,
+    showSettings: Boolean,
     onDelete: () -> Unit,
 ) {
     val wxId = friend.wxId
@@ -105,8 +98,9 @@ private fun FriendArchiveDetail(
     var revision by remember { mutableIntStateOf(0) }
     var applying by remember { mutableStateOf(false) }
     var fromYear by remember { mutableStateOf<Int?>(null) }
+    var section by remember { mutableStateOf(if (showSettings) "设置" else "记忆") }
     var onlyEvents by remember { mutableStateOf(false) }
-    val selection = remember(providerRevision, revision) {
+    val selection = remember(revision) {
         AiConfig.selection(Purpose.FRIEND_PROFILE)?.takeIf { it.account == account }
     }
     val configured = selection != null
@@ -234,6 +228,7 @@ private fun FriendArchiveDetail(
         item {
             Text(name, style = MaterialTheme.typography.titleMedium)
             saved?.let { WorkbenchStatus("${it.tags.size} 个标签 · ${it.memories.size} 条记忆") }
+            if (!configured) WorkbenchStatus("请在「助手设置 → 模型管理」选择好友档案模型。")
             if (loading) WorkbenchStatus("正在读取档案…")
             if (running || saved?.busy == true) {
                 WorkbenchStatus(saved?.progress?.ifBlank { "正在处理档案…" } ?: "正在处理档案…")
@@ -308,30 +303,40 @@ private fun FriendArchiveDetail(
                     }
                 }
             }
-            friendArchiveSettings(context, account, name, saved, selection, !busy) { change ->
-                editProfile(archiveContent = false, transform = change)
-            }
             item {
-                TextButton(enabled = !busy, onClick = {
-                    confirmAiAction(
-                        context,
-                        "删除好友档案",
-                        "将删除「$name」的本地标签、记忆、好友事件和档案设置，并停止此档案的自动功能。此操作无法撤销。",
-                        "删除档案",
-                    ) {
-                        applying = true
-                        scope.launch {
-                            val deleted = withContext(Dispatchers.IO) { AiProfileStore.deleteProfile(wxId, account) }
-                            if (deleted) {
-                                AiAutoIncrementalScheduler.wake()
-                                onDelete()
-                            } else {
-                                message = "无法删除档案，请检查账号和存储状态后重试。"
-                                applying = false
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("记忆", "标签", "变动", "设置").forEach { label ->
+                        androidx.compose.material3.Tab(selected = section == label, onClick = { section = label },
+                            modifier = Modifier.weight(1f), text = { Text(label) })
+                    }
+                }
+            }
+            if (section == "设置") {
+                friendArchiveSettings(context, account, name, saved, selection, !busy) { change ->
+                    editProfile(archiveContent = false, transform = change)
+                }
+                item {
+                    TextButton(enabled = !busy, onClick = {
+                        confirmAiAction(
+                            context,
+                            "删除好友档案",
+                            "将删除「$name」的本地标签、记忆、好友事件和档案设置，并停止此档案的自动功能。此操作无法撤销。",
+                            "删除档案",
+                        ) {
+                            applying = true
+                            scope.launch {
+                                val deleted = withContext(Dispatchers.IO) { AiProfileStore.deleteProfile(wxId, account) }
+                                if (deleted) {
+                                    AiAutoIncrementalScheduler.wake()
+                                    onDelete()
+                                } else {
+                                    message = "无法删除档案，请检查账号和存储状态后重试。"
+                                    applying = false
+                                }
                             }
                         }
-                    }
-                }) { Text("删除档案", color = MaterialTheme.colorScheme.error) }
+                    }) { Text("删除档案", color = MaterialTheme.colorScheme.error) }
+                }
             }
             if (pendingAudit != null) {
                 auditItems(
@@ -353,7 +358,8 @@ private fun FriendArchiveDetail(
                     },
                 )
             }
-            profileItems(
+            if (section != "设置") profileItems(
+                section = section,
                 context = context,
                 profile = saved,
                 editable = ready && !busy && pendingAudit == null,
@@ -455,6 +461,7 @@ private fun AiAuditPlan.selectEntries(selection: Set<String>) = copy(
 )
 
 private fun LazyListScope.profileItems(
+    section: String,
     context: Context,
     profile: AiProfile,
     editable: Boolean,
@@ -462,41 +469,52 @@ private fun LazyListScope.profileItems(
     toggleEvents: () -> Unit,
     edit: ((AiProfile) -> AiProfile?) -> Unit,
 ) {
+    if (section == "变动") {
+        if (profile.changes.isEmpty()) item { WorkbenchStatus("暂无档案变动") }
+        items(profile.changes.asReversed()) { change ->
+            Text("${timeLabel(change.at)} · ${change.source}\n${change.detail()}")
+        }
+        return
+    }
+    if (section == "标签") {
+        item {
+            HorizontalDivider()
+            Text("标签（${profile.tags.size}）", style = MaterialTheme.typography.titleSmall)
+            if (editable && profile.tags.isNotEmpty()) WorkbenchStatus("点按标签可编辑。")
+        }
+        if (profile.tags.isEmpty()) item { WorkbenchStatus("暂无标签") }
+        items(profile.tags) { tag ->
+            Column(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "编辑标签") {
+                val title = "${tag.category} / ${tag.key}"
+                showArchiveEdit(
+                    context,
+                    title,
+                    tag.value,
+                    AiTools.VALUE_MAX,
+                    remove = {
+                        confirmAiAction(context, "删除标签", "要从档案中删除标签「$title」吗？", "删除标签") {
+                            edit { latest -> latest.takeIf { tag in it.tags }?.copy(tags = latest.tags - tag) }
+                        }
+                    },
+                ) { value ->
+                    edit { latest ->
+                        latest.takeIf { tag in it.tags }?.copy(tags = latest.tags.map { current ->
+                            if (current == tag) current.copy(value = value, updatedAt = System.currentTimeMillis() / 1000)
+                            else current
+                        })
+                    }
+                }
+            }.padding(vertical = 4.dp)) {
+                Text("${tag.category} · ${tag.key}：${tag.value}")
+                if (tag.evidence.isNotBlank()) WorkbenchStatus("依据：${tag.evidence}")
+            }
+        }
+        return
+    }
     val shownMemories = if (onlyEvents) profile.memories.filter { it.important } else profile.memories
     val memories = AiMemoryIndex.sorted(shownMemories).asReversed()
     item {
-        HorizontalDivider()
-        Text("标签（${profile.tags.size}）", style = MaterialTheme.typography.titleSmall)
-        if (editable && (profile.tags.isNotEmpty() || memories.isNotEmpty())) WorkbenchStatus("点按标签或记忆可编辑。")
-    }
-    if (profile.tags.isEmpty()) item { WorkbenchStatus("暂无标签") }
-    items(profile.tags) { tag ->
-        Column(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "编辑标签") {
-            val title = "${tag.category} / ${tag.key}"
-            showArchiveEdit(
-                context,
-                title,
-                tag.value,
-                AiTools.VALUE_MAX,
-                remove = {
-                    confirmAiAction(context, "删除标签", "要从档案中删除标签「$title」吗？", "删除标签") {
-                        edit { latest -> latest.takeIf { tag in it.tags }?.copy(tags = latest.tags - tag) }
-                    }
-                },
-            ) { value ->
-                edit { latest ->
-                    latest.takeIf { tag in it.tags }?.copy(tags = latest.tags.map { current ->
-                        if (current == tag) current.copy(value = value, updatedAt = System.currentTimeMillis() / 1000)
-                        else current
-                    })
-                }
-            }
-        }.padding(vertical = 4.dp)) {
-            Text("${tag.category} · ${tag.key}：${tag.value}")
-            if (tag.evidence.isNotBlank()) WorkbenchStatus("依据：${tag.evidence}")
-        }
-    }
-    item {
+        if (editable && memories.isNotEmpty()) WorkbenchStatus("点按记忆可编辑。")
         Text("记忆（${profile.memories.size}）", style = MaterialTheme.typography.titleSmall)
         if (profile.memories.isNotEmpty()) {
             FilterChip(
@@ -522,12 +540,7 @@ private fun LazyListScope.profileItems(
             WorkbenchStatus(memory.detail)
         }
     }
-    if (profile.changes.isNotEmpty()) {
-        item { Text("档案变动", style = MaterialTheme.typography.titleSmall) }
-        items(profile.changes.asReversed()) { change ->
-            Text("${timeLabel(change.at)} · ${change.source}\n${change.detail()}")
-        }
-    }
+
 }
 
 internal fun showArchiveEdit(

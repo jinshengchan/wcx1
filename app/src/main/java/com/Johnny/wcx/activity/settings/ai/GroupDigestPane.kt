@@ -55,19 +55,14 @@ import kotlinx.coroutines.withContext
 internal fun GroupDigestPane(
     context: Context,
     account: String,
+    selected: String?,
+    select: (String?) -> Unit,
 ) {
-    var groupId by remember(account) { mutableStateOf<String?>(null) }
-    var providerRevision by remember { mutableIntStateOf(0) }
     var listRevision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
-    AiProviderChoice(Purpose.GROUP_DIGEST, providerRevision) {
-        changeAiProvider(context, account, Purpose.GROUP_DIGEST, it) { providerRevision++ }
-    }
-    val selected = groupId
     if (selected != null) {
-        TextButton(onClick = { groupId = null }) { Text("返回群组列表") }
         key(account, selected) {
-            GroupDigestDetail(context, account, selected, providerRevision) { groupId = null }
+            GroupDigestDetail(context, account, selected) { select(null) }
         }
         return
     }
@@ -92,7 +87,7 @@ internal fun GroupDigestPane(
                 }
             }
         },
-    ) { groupId = it.groupId }
+    ) { select(it.groupId) }
 }
 
 private fun confirmRemoveGroup(context: Context, name: String, onConfirm: () -> Unit) =
@@ -157,7 +152,6 @@ private fun GroupDigestDetail(
     context: Context,
     account: String,
     id: String,
-    providerRevision: Int,
     onRemoved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -184,7 +178,8 @@ private fun GroupDigestDetail(
         return
     }
     val name = saved.name.ifBlank { id }
-    val binding = remember(providerRevision) { AiConfig.selection(Purpose.GROUP_DIGEST)?.takeIf { it.account == account }?.id }
+    var managing by remember(id) { mutableStateOf(false) }
+    val binding = remember(account) { AiConfig.selection(Purpose.GROUP_DIGEST)?.takeIf { it.account == account }?.id }
     val authorized = binding != null && saved.scheduleBinding == binding
 
     fun changeSchedule(enabled: Boolean, intervalMinutes: Int, expected: String? = null) {
@@ -296,7 +291,11 @@ private fun GroupDigestDetail(
                         }, enabled = !saving) { Text("取消生成") }
                     }
                 }
-                FrequencyChoice(saved.intervalMinutes, idle && (!saved.enabled || binding != null)) { minutes ->
+                if (binding == null) WorkbenchStatus("请在「助手设置 → 模型管理」选择群聊摘要模型。")
+                TextButton(onClick = { managing = !managing }) {
+                    Text(if (managing) "收起群聊设置" else "定时、工作群与管理")
+                }
+                if (managing) FrequencyChoice(saved.intervalMinutes, idle && (!saved.enabled || binding != null)) { minutes ->
                     if (saved.enabled) enableSchedule(minutes) else changeSchedule(false, minutes)
                 }
                 when {
@@ -305,26 +304,28 @@ private fun GroupDigestDetail(
                     saved.enabled -> WorkbenchStatus("定时已暂停。请选择模型并重新确认。")
                     else -> WorkbenchStatus("定时已关闭")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!saved.enabled || !authorized) {
-                        TextButton(enabled = idle && binding != null, onClick = { enableSchedule(saved.intervalMinutes) }) {
-                            Text(if (saved.enabled) "重新确认定时" else "开启定时")
+                if (managing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!saved.enabled || !authorized) {
+                            TextButton(enabled = idle && binding != null, onClick = { enableSchedule(saved.intervalMinutes) }) {
+                                Text(if (saved.enabled) "重新确认定时" else "开启定时")
+                            }
+                        }
+                        if (saved.enabled) {
+                            TextButton(enabled = !saving, onClick = { changeSchedule(false, saved.intervalMinutes) }) {
+                                Text("关闭定时")
+                            }
                         }
                     }
-                    if (saved.enabled) {
-                        TextButton(enabled = !saving, onClick = { changeSchedule(false, saved.intervalMinutes) }) {
-                            Text("关闭定时")
-                        }
-                    }
-                }
-                AiWorkGroupSettings(context, account, saved)
-                TextButton(enabled = !saving, onClick = ::removeGroup) { Text("移除群聊") }
+                    AiWorkGroupSettings(context, account, saved)
+                    TextButton(enabled = !saving, onClick = ::removeGroup) { Text("移除群聊") }
+                } else if (saved.workGroup) WorkGroupReportButton(context, account, saved)
             }
         }
         if (!loading) {
             item {
                 HorizontalDivider()
-                Text("历史摘要", style = MaterialTheme.typography.titleSmall)
+                Text("最新与历史摘要", style = MaterialTheme.typography.titleSmall)
                 if (saved.digests.isEmpty()) WorkbenchStatus("暂无摘要")
             }
             items(saved.digests.asReversed(), key = { it.id }) { digest ->

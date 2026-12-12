@@ -1,6 +1,11 @@
 package com.Johnny.wcx.activity.settings.ai
 
 import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxWidth
+import com.Johnny.wcx.features.items.chat.AIReplyAssistant
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,70 +59,103 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AiAssistantHelp() {
-    Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("模型", style = MaterialTheme.typography.titleSmall)
-        Text("在「AI 回复助手」添加 API 配置，再到本页「设置」选择工具模型。好友档案和群聊摘要继续各自选择模型。")
+        Text("打开「设置 → 模型管理」，新增服务配置。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
         Text("从微信使用", style = MaterialTheme.typography.titleSmall)
         Text("打开「聊天输入栏增强」，长按发送键或加号可查看聊天总结、待办、问答、群纪要、周报和跨会话工具。长按消息可润色、写备注、读图翻译或速读长消息。长按朋友圈可生成评论建议，并选择是否带上图片。")
-        Text("首页的 AI 总览可查看今日总结、好友事件和群摘要。在好友档案开启自动回复和「记录好友事件」后，新识别的约定会记入总览。")
+        Text("总览可查看今日记录、好友事件和群摘要。在好友档案开启自动回复和「记录好友事件」后，新识别的约定会记入总览。")
         Text("生成与定时", style = MaterialTheme.typography.titleSmall)
         Text("手动工具点击「生成」才会向所选服务发送内容。每日总结、好友档案和群聊摘要的定时运行需要分别开启。关闭总开关会暂停运行并隐藏相关入口。")
     }
 }
 
 @Composable
-internal fun AiAssistantSettings(context: Context, account: String?, enabled: Boolean, onEnabled: (Boolean) -> Unit) {
-    var revision by remember { mutableIntStateOf(0) }
-    Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AiSettingSwitch("AI 助手总开关", enabled, onEnabled)
-        if (!enabled) {
-            Text("开启后可使用 AI 回复、好友档案、群聊摘要和各项工具。")
-        } else if (account == null) {
-            Text("请先进入微信主界面，等待当前账号的消息库就绪。")
-        } else {
-            Text("工具与每日总结模型", style = MaterialTheme.typography.titleSmall)
-            AiProviderChoice(AiConfig.Purpose.TOOLS, revision) { provider ->
-                changeAiProvider(context, account, AiConfig.Purpose.TOOLS, provider) {
-                    revision++
-                    AiDailyReport.wake()
+internal fun AiAssistantSettings(
+    activity: ComponentActivity,
+    enabled: Boolean,
+    navigate: (AiPage) -> Unit,
+    onEnabled: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        AiSection("AI 助手") {
+            AiSettingSwitch("启用 AI 助手", enabled, onEnabled)
+            if (!enabled) WorkbenchStatus("AI 请求与定时任务已暂停。可先配置模型，关键词回复仍由独立开关控制。")
+        }
+        AiSection("模型与回复") {
+            AiRow("模型管理", MaterialSymbols.Outlined.Cloud, "服务配置与各功能使用的模型") { navigate(AiPage.MODELS) }
+            if (enabled) {
+                AiRow("回复偏好", MaterialSymbols.Outlined.Tune, "深度思考、输出上限、回复随机性与提示音") {
+                    navigate(AiPage.OPTIONS)
+                }
+            } else {
+                AiRow("私聊、群聊与关键词规则", MaterialSymbols.Outlined.Rule_settings) {
+                    AIReplyAssistant.showReplyRules(activity)
                 }
             }
-            var entry by remember { mutableStateOf(AiToolSettings.entry) }
-            var selectingEntry by remember { mutableStateOf(false) }
-            Column {
-                TextButton(onClick = { selectingEntry = true }) { Text("聊天快捷入口 · ${entry.label}") }
-                DropdownMenu(expanded = selectingEntry, onDismissRequest = { selectingEntry = false }) {
-                    AiToolSettings.Entry.entries.forEach { option ->
-                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
-                            AiToolSettings.entry = option
-                            entry = option
-                            selectingEntry = false
-                        })
+        }
+        if (enabled) {
+            AiSection("入口与提醒") {
+                var entry by remember { mutableStateOf(AiToolSettings.entry) }
+                var selecting by remember { mutableStateOf(false) }
+                Column {
+                    AiRow("聊天快捷入口", MaterialSymbols.Outlined.Chat, entry.label) { selecting = true }
+                    DropdownMenu(expanded = selecting, onDismissRequest = { selecting = false }) {
+                        AiToolSettings.Entry.entries.forEach { option ->
+                            DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                AiToolSettings.entry = option
+                                entry = option
+                                selecting = false
+                            })
+                        }
                     }
                 }
+                AiRow("工具管理", MaterialSymbols.Outlined.Checklist, "聊天输入栏、长按消息与朋友圈") {
+                    navigate(AiPage.TOOLS)
+                }
+                HorizontalDivider()
+                var groupEntry by remember { mutableStateOf(GroupDigestEntry.entryEnabled) }
+                AiSettingSwitch("首页 AI 总览入口", groupEntry) { groupEntry = it; GroupDigestEntry.entryEnabled = it }
+                var contactEntry by remember { mutableStateOf(AiProfileContactEntries.entryEnabled) }
+                AiSettingSwitch("好友资料页显示标签与记忆", contactEntry) {
+                    contactEntry = it
+                    AiProfileContactEntries.entryEnabled = it
+                }
+                var alerts by remember { mutableStateOf(AiImportantAlerts.enabled) }
+                AiSettingSwitch("重要信息提醒", alerts) { alerts = it; AiImportantAlerts.enabled = it }
+                Text("从自动回复处理的来信中提取期限、金额和地点，保存在本机。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            var groupEntry by remember { mutableStateOf(GroupDigestEntry.entryEnabled) }
-            AiSettingSwitch("首页 AI 总览入口", groupEntry) { groupEntry = it; GroupDigestEntry.entryEnabled = it }
-            var contactEntry by remember { mutableStateOf(AiProfileContactEntries.entryEnabled) }
-            AiSettingSwitch("好友资料页显示 AI 标签和记忆", contactEntry) {
-                contactEntry = it
-                AiProfileContactEntries.entryEnabled = it
-            }
-            var alerts by remember { mutableStateOf(AiImportantAlerts.enabled) }
-            AiSettingSwitch("重要信息提醒", alerts) { alerts = it; AiImportantAlerts.enabled = it }
-            Text("从自动回复处理的来信中按规则提取期限、金额和地点，保存在本机。")
-            AiWorkbenchSettings()
-            HorizontalDivider()
-            Text("AI 工具入口", style = MaterialTheme.typography.titleSmall)
-            val tools = AiAssistantMenus.inputTools + AiAssistantMenus.messageTools +
-                listOf(AiTool.MOMENTS_COMMENT, AiTool.MOMENTS_COPY)
-            tools.forEach { tool ->
-                var active by remember(tool) { mutableStateOf(AiToolSettings.enabled(tool)) }
-                AiSettingSwitch(tool.title, active) { active = it; AiToolSettings.setEnabled(tool, it) }
-                if (tool == AiTool.MOMENTS_COPY && active) {
-                    TextButton(onClick = { showAiTool(context, tool) }) { Text("生成朋友圈文案") }
+        }
+        AiSection("帮助") { AiRow("使用说明", MaterialSymbols.Outlined.Info) { navigate(AiPage.HELP) } }
+    }
+}
+
+@Composable
+internal fun AiToolManagement(context: Context) {
+    val sections = listOf(
+        "聊天输入栏" to AiAssistantMenus.inputTools,
+        "长按消息" to AiAssistantMenus.messageTools,
+        "朋友圈" to listOf(AiTool.MOMENTS_COMMENT, AiTool.MOMENTS_COPY),
+    )
+    var selected by remember { mutableIntStateOf(0) }
+    Row(Modifier.fillMaxWidth()) {
+        sections.forEachIndexed { index, (label, _) ->
+            androidx.compose.material3.Tab(selected == index, onClick = { selected = index },
+                modifier = Modifier.weight(1f), text = { Text(label) })
+        }
+    }
+    key(selected) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            AiSection("显示的工具") {
+                sections[selected].second.forEach { tool ->
+                    var active by remember(tool) { mutableStateOf(AiToolSettings.enabled(tool)) }
+                    AiSettingSwitch(tool.title, active) { active = it; AiToolSettings.setEnabled(tool, it) }
+                    if (tool == AiTool.MOMENTS_COPY && active) {
+                        TextButton(onClick = { showAiTool(context, tool) }) { Text("写朋友圈文案") }
+                    }
                 }
             }
         }
@@ -164,7 +202,7 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
             }
         }
     }
-    Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (alerts.isNotEmpty()) {
             Text("重要信息 · ${alerts.size} 条", style = MaterialTheme.typography.titleSmall)
@@ -178,7 +216,7 @@ internal fun AiAssistantReports(context: Context, account: String) = key(account
             HorizontalDivider()
         }
         Text("每日总结", style = MaterialTheme.typography.titleSmall)
-        if (selection == null) Text("请先在设置中选择工具模型。")
+        if (selection == null) Text("请在「设置 → 模型管理」选择工具与每日总结模型。")
         Button(enabled = selection != null, onClick = {
             showAiTool(context, AiTool.DAILY_REPORT, expectedAccount = account, onResult = { revision++ })
         }) { Text("生成今天的总结") }

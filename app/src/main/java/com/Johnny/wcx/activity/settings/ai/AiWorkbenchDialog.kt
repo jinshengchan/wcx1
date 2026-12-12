@@ -1,33 +1,24 @@
 package com.Johnny.wcx.activity.settings.ai
 
 import android.content.Context
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import android.os.Build
+import android.view.KeyEvent
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.*
+import com.Johnny.wcx.features.items.chat.AIReplyAssistant
+import com.Johnny.wcx.ai.AiProfileSummary
 import com.Johnny.wcx.ai.AiProfileInitializer
 import com.Johnny.wcx.ai.AiProfileStore
 import com.Johnny.wcx.features.ai.AiConfig
@@ -40,14 +31,27 @@ import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
-internal fun AiWorkbenchDialog(context: Context) = showComposeDialog(context) {
+internal enum class AiPage(val title: String, val icon: ImageVector? = null) {
+    OVERVIEW("总览", MaterialSymbols.Outlined.Home),
+    FRIENDS("好友", MaterialSymbols.Outlined.Person),
+    GROUPS("群聊", MaterialSymbols.Outlined.Groups),
+    REPLIES("智能回复", MaterialSymbols.Outlined.Chat),
+    REPORTS("总结", MaterialSymbols.Outlined.Article),
+    SETTINGS("助手设置"), MODELS("模型管理"), TOOLS("工具管理"), OPTIONS("回复偏好"), HELP("使用说明"),
+    AUTO_FRIENDS("已开启档案自动回复的好友"), FRIEND("好友档案"), GROUP("群聊摘要"), EVENTS("好友动态"),
+}
+
+internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(activity) {
     var enabled by remember { mutableStateOf(AiConfig.isMasterEnabled) }
+    val pages = remember { mutableStateListOf(if (enabled) AiPage.OVERVIEW else AiPage.SETTINGS) }
+    val page = pages.last()
     var friend by remember { mutableStateOf<IWeContact?>(null) }
+    var events by remember { mutableStateOf<AiProfileSummary?>(null) }
+    var groupId by remember { mutableStateOf<String?>(null) }
     val originalAccount by produceState<String?>(null) {
         while (value == null) {
             value = withContext(Dispatchers.IO) { AiProfileStore.accountId() }
@@ -64,51 +68,139 @@ internal fun AiWorkbenchDialog(context: Context) = showComposeDialog(context) {
         }
     }
 
-    AlertDialogContent(
-        title = { Text("AI 助手") },
-        text = {
-            when {
-                accountChanged -> Text("微信账号已切换，请关闭后重新打开工作台。")
-                else -> {
-                    val pages = if (enabled) listOf("好友", "群组", "总结", "说明", "设置") else listOf("说明", "设置")
-                    val pager = key(enabled) {
-                        rememberPagerState(initialPage = pages.lastIndex) { pages.size }
+    fun navigate(next: AiPage) { if (next != pages.last()) pages.add(next) }
+    fun back() {
+        if (accountChanged || pages.size == 1) onDismiss() else pages.removeAt(pages.lastIndex)
+    }
+    fun selectFriend(selected: IWeContact?) {
+        friend = selected
+        if (selected == null) {
+            back()
+            if (pages.last() == AiPage.EVENTS) back()
+        } else navigate(AiPage.FRIEND)
+    }
+    fun selectGroup(id: String?) {
+        groupId = id
+        if (id == null) back() else navigate(AiPage.GROUP)
+    }
+
+    val handleBack by rememberUpdatedState { back() }
+    DisposableEffect(dialog) {
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dialog.setOnKeyListener { _, code, event ->
+            if (code != KeyEvent.KEYCODE_BACK) false else {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) handleBack()
+                true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val callback = android.window.OnBackInvokedCallback { handleBack() }
+            val dispatcher = dialog.onBackInvokedDispatcher
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+            onDispose { dispatcher.unregisterOnBackInvokedCallback(callback) }
+        } else onDispose { dialog.setOnKeyListener(null) }
+    }
+
+    val main = page.icon != null && enabled && !accountChanged
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { back() }) {
+                    Icon(if (pages.size > 1) MaterialSymbols.Outlined.Arrow_back else MaterialSymbols.Outlined.Close,
+                        if (pages.size > 1) "返回" else "关闭")
+                }
+                Text(if (page == AiPage.OVERVIEW) "AI 助手" else page.title,
+                    Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                if (main || page == AiPage.FRIEND || page == AiPage.GROUP) {
+                    IconButton(onClick = { navigate(AiPage.SETTINGS) }, enabled = !accountChanged) {
+                        Icon(MaterialSymbols.Outlined.Settings, "助手设置")
                     }
-                    val scope = rememberCoroutineScope()
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            pages.forEachIndexed { index, label ->
-                                Tab(
-                                    selected = pager.currentPage == index,
-                                    modifier = Modifier.width(58.dp),
-                                    onClick = { scope.launch { pager.animateScrollToPage(index) } },
-                                    text = { Text(label) },
-                                )
-                            }
-                        }
-                        HorizontalPager(state = pager, verticalAlignment = Alignment.Top) { page ->
-                            when (pages[page]) {
-                                "设置" -> AiAssistantSettings(context, account, enabled) {
-                                    AiConfig.setMasterEnabled(it)
-                                    enabled = it
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                when {
+                    accountChanged -> WorkbenchStatus("微信账号已切换，请关闭后重新打开 AI 助手。")
+                    page == AiPage.SETTINGS -> AiAssistantSettings(activity, enabled, ::navigate) { next ->
+                        AiConfig.setMasterEnabled(next)
+                        enabled = next
+                        friend = null
+                        groupId = null
+                        events = null
+                        pages.clear()
+                        if (next) pages.add(AiPage.OVERVIEW)
+                        pages.add(AiPage.SETTINGS)
+                    }
+                    page == AiPage.MODELS -> AIReplyAssistant.Models(activity, account)
+                    page == AiPage.HELP -> AiAssistantHelp()
+                    !enabled -> WorkbenchStatus("请先启用 AI 助手。")
+                    page == AiPage.OPTIONS -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AiSection("回复参数与提示音") { AiWorkbenchSettings() }
+                    }
+                    page == AiPage.TOOLS -> AiToolManagement(activity)
+                    page == AiPage.REPLIES -> AIReplyAssistant.Replies(activity,
+                        models = { navigate(AiPage.MODELS) }, friends = { navigate(AiPage.AUTO_FRIENDS) })
+                    account == null -> WorkbenchStatus("等待当前微信账号的消息库就绪…")
+                    else -> key(account, page) {
+                        when (page) {
+                            AiPage.OVERVIEW -> AiOverviewSections(activity, account,
+                                onFriend = { events = it; navigate(AiPage.EVENTS) },
+                                onGroup = { selectGroup(it.groupId) })
+                            AiPage.EVENTS -> events?.let { profile ->
+                                AiRow(profile.overviewName(), MaterialSymbols.Outlined.Person, "查看好友档案") {
+                                    selectFriend(ArchiveContact(profile.wxId, profile.nickname, profile.remark, profile.avatarUrl))
                                 }
-                                "说明" -> AiAssistantHelp()
-                                else -> if (account == null) {
-                                    Text("请先打开微信主界面，等待当前账号消息库就绪。")
-                                } else when (pages[page]) {
-                                    "好友" -> FriendArchivePane(context, account, friend) { friend = it }
-                                    "群组" -> GroupDigestPane(context, account)
-                                    "总结" -> AiAssistantReports(context, account)
-                                    else -> Unit
-                                }
+                                AiOverviewFriendHistory(activity, account, profile)
                             }
+                            AiPage.FRIENDS, AiPage.AUTO_FRIENDS, AiPage.FRIEND ->
+                                FriendArchivePane(activity, account, if (page == AiPage.FRIEND) friend else null,
+                                    AiPage.AUTO_FRIENDS in pages, ::selectFriend)
+                            AiPage.GROUPS, AiPage.GROUP ->
+                                GroupDigestPane(activity, account, if (page == AiPage.GROUP) groupId else null, ::selectGroup)
+                            AiPage.REPORTS -> AiAssistantReports(activity, account)
+                            else -> Unit
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
+            if (main) {
+                NavigationBar(windowInsets = WindowInsets(0, 0, 0, 0)) {
+                    AiPage.entries.forEach { item ->
+                        val icon = item.icon ?: return@forEach
+                        NavigationBarItem(
+                            selected = item == page,
+                            onClick = { pages[0] = item },
+                            icon = { Icon(icon, null) },
+                            label = { Text(item.title, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AiSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), content = content)
+        }
+    }
+}
+
+@Composable
+internal fun AiRow(label: String, icon: ImageVector, summary: String? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 54.dp).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            if (summary != null) Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(MaterialSymbols.Outlined.Chevron_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -132,10 +224,10 @@ internal fun AiProviderChoice(purpose: Purpose, revision: Int, onSelection: (Rep
             }
         }
         when {
-            profiles.damaged -> Text("模型配置无法读取，请在「AI 回复助手」中检查。")
-            profiles.providers.isEmpty() -> Text("请先在「AI 回复助手」中新增模型配置。")
+            profiles.damaged -> Text("模型配置无法读取，请检查服务配置。")
+            profiles.providers.isEmpty() -> Text("请先新增模型配置。")
             selected == null -> Text("请选择用于此功能的模型配置。")
-            !AiConfig.isConfigured(purpose) -> Text("当前模型配置缺少所需信息，请在「AI 回复助手」中检查。")
+            !AiConfig.isConfigured(purpose) -> Text("当前模型配置缺少所需信息，请检查服务配置。")
         }
     }
 }

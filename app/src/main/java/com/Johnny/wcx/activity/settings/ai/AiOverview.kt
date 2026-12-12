@@ -6,7 +6,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.Person
+import com.composables.icons.materialsymbols.outlined.Wand_stars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -79,12 +89,26 @@ internal fun AiOverviewSections(
     val friendUnread = snapshot.events.values.sumOf { items -> items.count { !it.read } }
     val groupUnread = groups.orEmpty().sumOf { it.unread }
     LazyColumn(
-        Modifier.fillMaxWidth().heightIn(max = 460.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        item { OverviewHeading("今日总结", todayOpen) { todayOpen = !todayOpen } }
+        item {
+            Card(
+                onClick = { todayOpen = !todayOpen },
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("今日概览", style = MaterialTheme.typography.titleLarge)
+                        Text(if (todayOpen) "收起今日记录" else "查看已保存的记录与待办")
+                    }
+                    Icon(MaterialSymbols.Outlined.Wand_stars, null, Modifier.size(36.dp))
+                }
+            }
+        }
         if (todayOpen) item { TodayOverview(context, account) }
-        item { OverviewHeading(if (friendUnread == 0) "好友" else "好友 · $friendUnread 未读", friendsOpen) { friendsOpen = !friendsOpen } }
+        item { OverviewHeading(if (friendUnread == 0) "好友动态" else "好友动态 · $friendUnread 未读", friendsOpen) { friendsOpen = !friendsOpen } }
         if (friendsOpen) {
             if (snapshot.friends.isEmpty()) item { WorkbenchStatus("可在 AI 助手的「好友」中添加档案。") }
             items(active, key = { it.wxId }) { friend -> OverviewFriend(friend, snapshot.events[friend.wxId].orEmpty(), onFriend) }
@@ -100,7 +124,7 @@ internal fun AiOverviewSections(
             val currentGroups = groups
             when {
                 currentGroups == null -> item { WorkbenchStatus("正在读取群聊…") }
-                currentGroups.isEmpty() -> item { WorkbenchStatus("可在 AI 助手的「群组」中添加群聊。") }
+                currentGroups.isEmpty() -> item { WorkbenchStatus("可在 AI 助手的「群聊」中添加群聊。") }
                 else -> digestGroupItems(currentGroups, onSelect = onGroup)
             }
         }
@@ -188,6 +212,12 @@ private fun OverviewFriend(friend: AiProfileSummary, events: List<AiFriendEvent>
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (friend.avatarUrl.isBlank()) {
+                Icon(MaterialSymbols.Outlined.Person, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+            } else {
+                AsyncImage(model = friend.avatarUrl, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(40.dp).clip(CircleShape))
+            }
             Column(Modifier.weight(1f)) {
                 Text(friend.overviewName(), style = MaterialTheme.typography.titleSmall)
                 WorkbenchStatus(events.firstOrNull()?.title ?: if (friend.autoReplyEnabled) "暂无重要事件" else "自动回复已关闭")
@@ -220,7 +250,7 @@ internal fun AiOverviewFriendHistory(context: Context, account: String, friend: 
     } else if (history.isEmpty()) {
         WorkbenchStatus("暂无重要事件。")
     } else {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     WorkbenchStatus("共 ${history.size} 条")

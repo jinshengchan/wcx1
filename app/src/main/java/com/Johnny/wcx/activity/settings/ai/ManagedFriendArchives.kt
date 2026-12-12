@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ManagedFriendArchives(context: Context, account: String, select: (IWeContact) -> Unit) {
+internal fun ManagedFriendArchives(context: Context, account: String, autoOnly: Boolean, select: (IWeContact) -> Unit) {
     var search by remember(account) { mutableStateOf("") }
     val profiles by produceState<List<AiProfileSummary>?>(null, account) {
         while (true) {
@@ -46,14 +46,14 @@ internal fun ManagedFriendArchives(context: Context, account: String, select: (I
     }
     val current = profiles
     val shown = current.orEmpty().filter {
-        matchesFriend(search, it.nickname, it.remark, it.wxId, it.sortKey, it.pyInitial)
+        (!autoOnly || it.autoReplyEnabled) && matchesFriend(search, it.nickname, it.remark, it.wxId, it.sortKey, it.pyInitial)
     }
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            TextButton(onClick = { addFriendArchive(context, account, select) }) { Text("添加好友档案") }
+            if (!autoOnly) TextButton(onClick = { addFriendArchive(context, account, select) }) { Text("添加好友档案") }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
@@ -65,6 +65,7 @@ internal fun ManagedFriendArchives(context: Context, account: String, select: (I
         if (shown.isEmpty()) item {
             WorkbenchStatus(when {
                 current == null -> "正在读取档案…"
+                autoOnly && current.none { it.autoReplyEnabled } -> "暂无已开启自动回复的好友，可在好友档案中单独开启。"
                 current.isEmpty() -> "还没有好友档案"
                 else -> "没有匹配的档案"
             })
@@ -156,7 +157,7 @@ private fun matchesFriend(search: String, vararg fields: String): Boolean {
     return query.isBlank() || fields.any { it.contains(query, ignoreCase = true) }
 }
 
-private class ArchiveContact(
+internal class ArchiveContact(
     override val wxId: String,
     override val nickname: String,
     val remark: String,

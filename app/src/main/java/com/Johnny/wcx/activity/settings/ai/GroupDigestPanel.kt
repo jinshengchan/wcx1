@@ -100,7 +100,7 @@ internal fun GroupDigestGroupList(
         groups == null -> WorkbenchStatus("正在读取群聊…")
         groups.isEmpty() -> WorkbenchStatus(emptyMessage)
         else -> LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = 480.dp),
+            Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             digestGroupItems(groups, onRemove, onSelect)

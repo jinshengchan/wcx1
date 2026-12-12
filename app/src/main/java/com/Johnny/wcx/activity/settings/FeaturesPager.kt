@@ -33,7 +33,7 @@ import com.composables.icons.materialsymbols.outlined.Arrow_back
 import com.composables.icons.materialsymbols.outlined.Close
 import com.composables.icons.materialsymbols.outlined.Search
 import com.composables.icons.materialsymbols.outlined.Settings
-import com.Johnny.wcx.features.items.chat.AIReplyAssistant
+import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.core.FeaturesProvider
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.SwitchFeature
@@ -90,8 +90,9 @@ fun FeaturesPager(onOpenCategory: (String) -> Unit) {
         if (!searching) emptyList()
         else searchableItems.filter {
             it.name.contains(query, ignoreCase = true) ||
-                    it.description.contains(query, ignoreCase = true)
-        }.map { if (it.name in AI_REPLY_CHILDREN) AIReplyAssistant else it }.distinctBy { it.name }
+                    it.description.contains(query, ignoreCase = true) ||
+                    (it === AiWorkbench && "AI 回复助手".contains(query, ignoreCase = true))
+        }.map { if (it.name in AI_REPLY_CHILDREN) AiWorkbench else it }.distinctBy { it.name }
     }
     val switchStates = remember { mutableStateMapOf<String, Boolean>() }
     var searchHistory by remember { mutableStateOf(loadFeatureSearchHistory()) }

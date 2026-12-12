@@ -8,7 +8,7 @@ import com.Johnny.wcx.features.core.Feature
 @Feature(
     name = "AI 助手",
     categories = ["聊天"],
-    description = "聊天 AI 工具、好友档案、群聊摘要与每日总结"
+    description = "智能回复、自动回复、关键词规则、模型管理、好友档案、群聊摘要与每日总结"
 )
 object AiWorkbench : ClickableFeature() {
     override val noSwitchWidget = true

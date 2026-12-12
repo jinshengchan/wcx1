@@ -76,7 +76,7 @@ internal fun AiWorkbenchSettings() {
         OutlinedTextField(
             value = maxTokens,
             onValueChange = { maxTokens = it; saved = false },
-            label = { Text("输出上限（0 为模型默认）") },
+            label = { Text("输出上限（Token，0 为模型默认）") },
             isError = outputLimit == null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
@@ -85,7 +85,7 @@ internal fun AiWorkbenchSettings() {
         OutlinedTextField(
             value = temperature,
             onValueChange = { temperature = it; saved = false },
-            label = { Text("回复温度（0–2）") },
+            label = { Text("回复随机性（温度 0–2）") },
             isError = variability == null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,

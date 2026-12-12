@@ -186,7 +186,7 @@ object SmartLongPressReply : ClickableFeature(),
                         error != null -> {
                             DefaultColumn(scrollable = true) {
                                 Text("生成失败: $error")
-                                Text("请在「AI 回复助手」中检查当前模型配置")
+                                Text("请在「AI 助手 → 设置 → 模型管理」中检查手动回复模型")
                             }
                         }
                         replies.isNotEmpty() -> {
@@ -339,7 +339,7 @@ object SmartLongPressReply : ClickableFeature(),
                 title = { Text("长按智能回复 设置") },
                 text = {
                     DefaultColumn(scrollable = true) {
-                        Text("模型配置请在「AI 回复助手」中选择和编辑。")
+                        Text("请在「AI 助手 → 设置 → 模型管理」中配置手动回复模型。")
                         OutlinedTextField(
                             value = cnt,
                             onValueChange = { cnt = it.filter { c -> c.isDigit() } },

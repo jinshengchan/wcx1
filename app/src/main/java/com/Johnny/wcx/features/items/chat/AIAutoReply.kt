@@ -277,7 +277,7 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
                     },
                     text = {
                         DefaultColumn(Modifier.padding(vertical = 8.dp), scrollable = true) {
-                            Text("模型配置请在「AI 回复助手」中选择和编辑。")
+                            Text("请在「AI 助手 → 设置 → 模型管理」中配置自动回复模型。")
                             OutlinedTextField(
                                 value = localPrompt,
                                 onValueChange = { localPrompt = it },

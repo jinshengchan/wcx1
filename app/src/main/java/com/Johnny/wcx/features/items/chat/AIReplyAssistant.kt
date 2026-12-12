@@ -1,109 +1,180 @@
 package com.Johnny.wcx.features.items.chat
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
+import com.Johnny.wcx.activity.settings.ai.AiSection
+import com.Johnny.wcx.activity.settings.ai.AiRow
+import com.Johnny.wcx.activity.settings.ai.AiProviderChoice
+import com.Johnny.wcx.activity.settings.ai.changeAiProvider
+import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.ai.AiAutoIncrementalScheduler
+import com.Johnny.wcx.ai.AiDailyReport
+import com.Johnny.wcx.ai.group.GroupDigestScheduler
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.Johnny.wcx.features.ai.AiWireProtocol
-import com.Johnny.wcx.features.core.ClickableFeature
-import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.ui.content.AlertDialogContent
 import com.Johnny.wcx.ui.content.DefaultColumn
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.showComposeDialog
+import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Feature(name = "AI 回复助手", categories = ["聊天"],
-    description = "长按智能回复、AI 自动回复及关键词规则：独立开关，统一模型配置与规则入口")
-object AIReplyAssistant : ClickableFeature() {
-    override val noSwitchWidget = true
+internal object AIReplyAssistant {
+    private val purposes = listOf(
+        AiConfig.Purpose.FRIEND_PROFILE to "好友档案、建议与档案自动回复",
+        AiConfig.Purpose.GROUP_DIGEST to "群聊摘要",
+        AiConfig.Purpose.TOOLS to "工具与每日总结",
+    )
 
-    override fun onClick(context: ComponentActivity) {
-        showComposeDialog(context) {
-            var revision by remember { mutableStateOf(0) }
-            var manualOn by remember { mutableStateOf(SmartLongPressReply.configuredEnabled) }
-            var autoOn by remember { mutableStateOf(AIAutoReply.configuredEnabled) }
-            val state = remember(revision) { ReplyProfiles.read() }
-            fun toggle(feature: SwitchFeature, next: Boolean) {
-                if (feature.onBeforeToggle(next, context)) feature.applyToggle(next)
-                revision++
+    @Composable
+    fun Replies(context: ComponentActivity, models: () -> Unit, friends: () -> Unit) {
+        val state = remember { ReplyProfiles.read() }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (state.damaged) Text("模型配置读取失败，已暂停 AI 请求。", color = MaterialTheme.colorScheme.error)
+            AiSection("手动回复") {
+                ReplyToggle(context, SmartLongPressReply, "长按智能回复", "选择候选后填入草稿，由你发送")
+                AiRow("回复模型", MaterialSymbols.Outlined.Cloud, modelLabel(state, ReplyProfiles.Mode.MANUAL), models)
+                AiRow("候选数量、风格与上下文", MaterialSymbols.Outlined.Tune) {
+                    SmartLongPressReply.onClick(context)
+                }
             }
-            AlertDialogContent(
-                title = { Text("AI 回复助手") },
-                text = {
-                    DefaultColumn(scrollable = true) {
-                        Text("长按回复只填入草稿；自动回复会按名单和规则发送。")
-                        if (!com.Johnny.wcx.features.ai.AiConfig.isMasterEnabled) {
-                            Text("AI 助手总开关当前关闭。模型配置可编辑，回复将在总开关开启后生效。")
-                            TextButton(onClick = {
-                                com.Johnny.wcx.activity.settings.ai.AiWorkbenchDialog(context)
-                            }) { Text("打开 AI 助手设置") }
+            AiSection("自动回复") {
+                ReplyToggle(context, AIAutoReply, "AI 自动回复", "仅自动发送符合名单和规则的新消息")
+                AiRow("回复模型", MaterialSymbols.Outlined.Cloud, modelLabel(state, ReplyProfiles.Mode.AUTO), models)
+                AiRow("私聊、群聊与关键词规则", MaterialSymbols.Outlined.Rule_settings) { showReplyRules(context) }
+            }
+            AiSection("好友档案自动回复") {
+                AiRow("管理已开启的好友", MaterialSymbols.Outlined.Person,
+                    "在单个好友档案中开启。已开启的好友优先使用档案回复。", friends)
+            }
+        }
+    }
+
+    @Composable
+    private fun ReplyToggle(context: ComponentActivity, feature: SwitchFeature, label: String, description: String) {
+        var checked by remember(feature) { mutableStateOf(feature.configuredEnabled) }
+        ListItem(headlineContent = { Text(label) }, supportingContent = { Text(description) },
+            trailingContent = { Switch(checked = checked, onCheckedChange = { next ->
+                if (feature.onBeforeToggle(next, context)) feature.applyToggle(next)
+                checked = feature.configuredEnabled
+            }) })
+    }
+
+    private fun modelLabel(state: ReplyProfiles.State, mode: ReplyProfiles.Mode): String {
+        val manual = mode == ReplyProfiles.Mode.MANUAL
+        val id = if (manual) state.manual else state.auto
+        val provider = state.providers.firstOrNull { it.id == id } ?: return "未选择模型"
+        val model = if (manual) state.manualModel else state.autoModel
+        return "${provider.name} · ${model.ifEmpty { provider.model }}"
+    }
+
+    @Composable
+    fun Models(context: ComponentActivity, account: String?) {
+        var revision by remember { mutableIntStateOf(0) }
+        val state = remember(revision) { ReplyProfiles.read() }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            AiSection("服务配置") {
+                if (state.damaged) {
+                    Text("模型配置读取失败，原配置已保留。请恢复后再使用。", color = MaterialTheme.colorScheme.error)
+                } else {
+                    state.providers.forEach { provider ->
+                        AiRow(provider.name, MaterialSymbols.Outlined.Edit, provider.model) {
+                            editProfile(context, provider, state) { revision++ }
                         }
-                        if (state.damaged) Text("模型配置读取失败，回复请求已暂停。原配置保留，请恢复配置后使用。")
-                        ListItem(headlineContent = { Text("长按智能回复") },
-                            supportingContent = { Text("选择候选后手动发送，保留已有草稿") },
-                            trailingContent = { Switch(checked = manualOn, onCheckedChange = {
-                                toggle(SmartLongPressReply, it); manualOn = SmartLongPressReply.configuredEnabled
-                            }) })
-                        ProfileChoices(ReplyProfiles.Mode.MANUAL, state) { revision++ }
-                        TextButton(onClick = { SmartLongPressReply.onClick(context) }) { Text("候选数量、回复风格与上下文") }
-                        ListItem(headlineContent = { Text("AI 自动回复") },
-                            supportingContent = { Text("仅在你开启后处理符合规则的新消息") },
-                            trailingContent = { Switch(checked = autoOn, onCheckedChange = {
-                                toggle(AIAutoReply, it); autoOn = AIAutoReply.configuredEnabled
-                            }) })
-                        ProfileChoices(ReplyProfiles.Mode.AUTO, state) { revision++ }
-                        TextButton(onClick = { showReplyRules(context) }) { Text("私聊、群聊及回复规则") }
-                        Text("模型配置")
-                        state.providers.forEach { provider ->
-                            TextButton(onClick = { editProfile(context, provider, state) { revision++ } }) {
-                                Text("编辑 ${provider.name} · ${provider.model}")
+                    }
+                    AiRow("新增模型配置", MaterialSymbols.Outlined.Add) {
+                        editProfile(context, null, state) { revision++ }
+                    }
+                }
+            }
+            if (!state.damaged && state.providers.isNotEmpty()) {
+                AiSection("回复使用的模型") {
+                    ProfileChoices(ReplyProfiles.Mode.MANUAL, state) { revision++ }
+                    HorizontalDivider()
+                    ProfileChoices(ReplyProfiles.Mode.AUTO, state) { revision++ }
+                }
+                AiSection("当前微信账号") {
+                    if (account == null) Text("请先进入微信主界面，等待账号就绪。")
+                    else purposes.forEach { (purpose, label) ->
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        AiProviderChoice(purpose, revision) { provider ->
+                            changeAiProvider(context, account, purpose, provider) {
+                                revision++
+                                when (purpose) {
+                                    AiConfig.Purpose.FRIEND_PROFILE -> AiAutoIncrementalScheduler.wake()
+                                    AiConfig.Purpose.GROUP_DIGEST -> GroupDigestScheduler.wake()
+                                    else -> AiDailyReport.wake()
+                                }
                             }
                         }
-                        if (!state.damaged) TextButton(onClick = { editProfile(context, null, state) { revision++ } }) { Text("新增模型配置") }
                     }
-                },
-                confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-            )
+                }
+            }
         }
     }
 
     @Composable
     private fun ProfileChoices(mode: ReplyProfiles.Mode, state: ReplyProfiles.State, changed: () -> Unit) {
-        Text("使用模型配置")
-        val selected = if (mode == ReplyProfiles.Mode.MANUAL) state.manual else state.auto
-        if (selected.isEmpty() && !state.damaged) Text("未选择配置，此模式不会请求 AI；请选择或新增配置。")
+        val manual = mode == ReplyProfiles.Mode.MANUAL
+        val selected = if (manual) state.manual else state.auto
         val chosen = state.providers.firstOrNull { it.id == selected }
-        val currentModel = (if (mode == ReplyProfiles.Mode.MANUAL) state.manualModel else state.autoModel)
-            .ifEmpty { chosen?.model.orEmpty() }
-        state.providers.forEach { p ->
-            ListItem(modifier = Modifier.clickable {
-                ReplyProfiles.bind(mode, p.id)
-                if (mode == ReplyProfiles.Mode.AUTO) AIAutoReply.cancelPending()
+        var expanded by remember { mutableStateOf(false) }
+        fun update(block: () -> Unit) {
+            expanded = false
+            if (runCatching(block).isFailure) {
+                showToast("无法保存模型选择，请检查配置后重试")
                 changed()
-            }, headlineContent = { Text("${if (p.id == selected) "✓ " else ""}${p.name} · ${if (p.id == selected) currentModel else p.model}") })
+                return
+            }
+            if (manual) SmartReplyClient.cancel(SmartReplyClient.Owner.MANUAL) else AIAutoReply.cancelPending()
+            changed()
+        }
+        Column {
+            AiRow(if (manual) "手动回复" else "AI 自动回复", MaterialSymbols.Outlined.Chat, modelLabel(state, mode)) {
+                expanded = true
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                state.providers.forEach { p ->
+                    DropdownMenuItem(text = { Text("${p.name} · ${p.model}") }, onClick = {
+                        update { ReplyProfiles.bind(mode, p.id) }
+                    })
+                }
+            }
         }
         if (chosen != null) {
-            var expanded by remember(selected) { mutableStateOf(false) }
             val options = (listOf(chosen.model) + chosen.models).filter(String::isNotBlank).distinct()
-            TextButton(onClick = { expanded = true }) { Text("当前模型：$currentModel ▾") }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                options.forEach { model -> DropdownMenuItem(text = { Text(model) }, onClick = {
-                    ReplyProfiles.selectModel(mode, model)
-                    if (mode == ReplyProfiles.Mode.AUTO) AIAutoReply.cancelPending()
-                    else SmartReplyClient.cancel(SmartReplyClient.Owner.MANUAL)
-                    expanded = false; changed()
-                }) }
+            if (options.size > 1) {
+                var selecting by remember(selected) { mutableStateOf(false) }
+                Column {
+                    TextButton(onClick = { selecting = true }) { Text("切换此配置下的模型") }
+                    DropdownMenu(expanded = selecting, onDismissRequest = { selecting = false }) {
+                        options.forEach { model ->
+                            DropdownMenuItem(text = { Text(model) }, onClick = {
+                                selecting = false
+                                update { ReplyProfiles.selectModel(mode, model) }
+                            })
+                        }
+                    }
+                }
             }
-            if (chosen.models.isEmpty()) Text("编辑此配置，读取并保存模型列表后，可在这里选择；也可手动填写模型。")
         }
     }
 
-    private fun showReplyRules(context: ComponentActivity) {
+    fun showReplyRules(context: ComponentActivity) {
         showComposeDialog(context) {
             var keywordOn by remember { mutableStateOf(KeywordAutoReply.configuredEnabled) }
             AlertDialogContent(
@@ -130,11 +201,12 @@ object AIReplyAssistant : ClickableFeature() {
             var error by remember { mutableStateOf<String?>(null) }
             val state = remember { ReplyProfiles.read() }
             val usage = listOfNotNull("长按回复".takeIf { state.manual == profile.id },
-                "自动回复".takeIf { state.auto == profile.id }).joinToString("、").ifEmpty { "暂未使用" }
+                "自动回复".takeIf { state.auto == profile.id }) +
+                purposes.mapNotNull { (purpose, label) -> label.takeIf { AiConfig.providerId(purpose) == profile.id } }
             AlertDialogContent(
                 title = { Text("删除模型配置") },
                 text = { DefaultColumn(scrollable = true) {
-                    Text("删除「${profile.name}」？当前用于：$usage。")
+                    Text("删除「${profile.name}」？当前账号使用范围：${usage.joinToString("、").ifEmpty { "暂未使用" }}。其他账号若共用此配置也会受影响。")
                     Text("删除后，使用此配置的模式将停止请求，需手动选择其他配置；不会自动切换模型。旧版迁移备份仍保留。")
                     error?.let { Text(it) }
                 } },
@@ -170,7 +242,7 @@ object AIReplyAssistant : ClickableFeature() {
             AlertDialogContent(
                 title = { Text("模型配置") },
                 text = { DefaultColumn(scrollable = true) {
-                    Text("当前用于：$usage。API 和密钥修改会影响这些模式；模型可在各模式中单独选择。")
+                    Text("当前账号使用范围：${usage.joinToString("、").ifEmpty { "暂未使用" }}。其他账号若共用此配置也会受影响。API 和密钥修改会影响这些模式；模型可在各模式中单独选择。")
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("配置名称") }, singleLine = true)
                     TextButton(onClick = { protocolMenu = true }) { Text("协议：${protocol.label} ▾") }
                     DropdownMenu(expanded = protocolMenu, onDismissRequest = { protocolMenu = false }) {
@@ -219,7 +291,7 @@ object AIReplyAssistant : ClickableFeature() {
                         confirmDelete(context, profile) { changed(); onDismiss() }
                     }) { Text("删除此配置") }
                     error?.let { Text(it) }
-                    Text("保存后，可在「使用模型配置」中为两种回复分别选择列表中的模型。打开、保存和切换配置不发送测试请求。")
+                    Text("保存后可在「模型管理」中按用途选择。打开、保存和切换配置不发送测试请求。")
                 } },
                 confirmButton = { TextButton(onClick = {
                     try {
