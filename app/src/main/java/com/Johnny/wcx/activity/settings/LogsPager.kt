@@ -270,6 +270,11 @@ private fun saveLogFile(context: Context, file: Path) {
 // Bottom padding so scrollable content clears the floating bar (mirrors SettingsActivity's inset).
 private val LOGS_BOTTOM_INSET = 88.dp
 
+private fun logFiles(kind: LogKind): List<Path> = when (kind) {
+    LogKind.RUN -> WeLogger.allLogFiles
+    LogKind.CRASH, LogKind.NATIVE -> CrashLogsManager.crashLogs(native = kind == LogKind.NATIVE)
+}
+
 private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH, "原生崩溃" to LogKind.NATIVE)
 
 // ---------------------------------------------------------------------------
@@ -295,13 +300,13 @@ fun LogsPager() {
     var refreshKey by remember { mutableIntStateOf(0) }
     // The file currently selected in the visible tab, hoisted so the toolbar can share/save it.
     var currentFile by remember(kind) { mutableStateOf<Path?>(null) }
-    var clearTarget by remember { mutableStateOf<LogKind?>(null) }
-    clearTarget?.let { target ->
+    var clearTarget by remember { mutableStateOf<Pair<LogKind, Int>?>(null) }
+    clearTarget?.let { (target, count) ->
         val label = LOG_TABS[target.ordinal].first
         MiuixConfirmDialog(
             show = true,
             title = "清空全部$label？",
-            message = "将删除此类别下所有日期的日志文件，无法撤销。其他类别不会受影响。",
+            message = "将删除本类所有日期的日志，当前共 $count 个文件。此操作无法撤销，其他类别不受影响。",
             confirmText = "确认清空",
             onDismiss = { clearTarget = null },
             onConfirm = {
@@ -387,7 +392,19 @@ fun LogsPager() {
                                 DropdownItem(
                                     text = "清空本类全部日志",
                                     icon = { m -> Icon(MaterialSymbols.Outlined.Delete_sweep, null, m) },
-                                    onClick = { clearTarget = kind },
+                                    onClick = {
+                                        scope.launch {
+                                            val count = withContext(Dispatchers.IO) {
+                                                runCatching { logFiles(kind).size }.getOrNull()
+                                            }
+                                            if (LOG_TABS[selectedTab].second != kind) return@launch
+                                            when (count) {
+                                                null -> showToastSuspend("无法读取日志文件列表")
+                                                0 -> showToastSuspend("本类暂无日志")
+                                                else -> clearTarget = kind to count
+                                            }
+                                        }
+                                    },
                                 ),
                             ),
                         )
@@ -466,12 +483,7 @@ private fun LogTabContent(
 
     // (Re)list files whenever the tab is shown or a refresh is requested.
     LaunchedEffect(kind, refreshKey) {
-        val result = withContext(Dispatchers.IO) {
-            when (kind) {
-                LogKind.RUN -> WeLogger.allLogFiles
-                LogKind.CRASH, LogKind.NATIVE -> CrashLogsManager.crashLogs(native = kind == LogKind.NATIVE)
-            }
-        }
+        val result = withContext(Dispatchers.IO) { logFiles(kind) }
         files = result
         if (selectedIndex >= result.size) selectedIndex = 0
         listed = true
