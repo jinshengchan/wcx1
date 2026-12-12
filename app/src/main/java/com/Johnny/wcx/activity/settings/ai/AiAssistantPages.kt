@@ -10,6 +10,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -82,8 +84,20 @@ internal fun AiAssistantSettings(context: Context, account: String?, enabled: Bo
                     AiDailyReport.wake()
                 }
             }
-            var doubleTap by remember { mutableStateOf(AiToolSettings.doubleTapEnabled) }
-            AiSettingSwitch("双击回复建议", doubleTap) { doubleTap = it; AiToolSettings.doubleTapEnabled = it }
+            var entry by remember { mutableStateOf(AiToolSettings.entry) }
+            var selectingEntry by remember { mutableStateOf(false) }
+            Column {
+                TextButton(onClick = { selectingEntry = true }) { Text("聊天快捷入口 · ${entry.label}") }
+                DropdownMenu(expanded = selectingEntry, onDismissRequest = { selectingEntry = false }) {
+                    AiToolSettings.Entry.entries.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                            AiToolSettings.entry = option
+                            entry = option
+                            selectingEntry = false
+                        })
+                    }
+                }
+            }
             var groupEntry by remember { mutableStateOf(GroupDigestEntry.entryEnabled) }
             AiSettingSwitch("首页 AI 总览入口", groupEntry) { groupEntry = it; GroupDigestEntry.entryEnabled = it }
             var contactEntry by remember { mutableStateOf(AiProfileContactEntries.entryEnabled) }

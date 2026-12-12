@@ -263,6 +263,14 @@ object ConversationAggregation : ClickableFeature(),
     // reflecting its members' (still-unread) state.
     private val methodConversationStorageUpdateUnreadByTalker by dexMethod(allowFailure = true) {
         matcher {
+            usingEqStrings("MicroMsg.ConversationStorage", "UnReadInvite")
+            paramTypes("java.lang.String")
+            returnType("boolean")
+        }
+    }
+
+    private val methodLegacyUpdateUnread by dexMethod(allowFailure = true) {
+        matcher {
             usingStrings("MicroMsg.ConversationStorage", "update conversation failed")
             paramTypes("java.lang.String")
             returnType("boolean")
@@ -1171,9 +1179,11 @@ object ConversationAggregation : ClickableFeature(),
     private val methodMvvmConversationAdapterGetView by dexMethod(allowFailure = true) {
         matcher {
             declaredClass {
-                usingEqStrings("MicroMsg.ConversationAdapter.MvvmConversationAdapter", "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d")
+                usingEqStrings("MicroMsg.ConversationAdapter.MvvmConversationAdapter")
             }
             name = "getView"
+            paramTypes("int", "android.view.View", "android.view.ViewGroup")
+            returnType = "android.view.View"
         }
     }
 
@@ -1833,8 +1843,9 @@ object ConversationAggregation : ClickableFeature(),
     }
 
     private fun hookConversationStorageUpdateUnread() {
-        if (methodConversationStorageUpdateUnreadByTalker.isPlaceholder) return
-        methodConversationStorageUpdateUnreadByTalker.hookBefore {
+        val updateUnread = listOf(methodLegacyUpdateUnread, methodConversationStorageUpdateUnreadByTalker)
+            .firstOrNull { !it.isPlaceholder } ?: return
+        updateUnread.hookBefore {
             val username = args.firstOrNull() as? String ?: return@hookBefore
             WeLogger.i(TAG, "updateUnreadByTalker: $username folder=${isFolderId(username)}")
             diagFile("updateUnreadByTalker: $username folder=${isFolderId(username)}")

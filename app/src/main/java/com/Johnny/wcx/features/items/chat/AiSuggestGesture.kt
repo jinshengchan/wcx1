@@ -45,7 +45,9 @@ object AiSuggestGesture : ApiFeature() {
             method.hookBefore {
                 val activity = thisObject as? Activity ?: return@hookBefore
                 val event = args.firstOrNull() as? MotionEvent ?: return@hookBefore
-                if (!AiConfig.isMasterEnabled || !AiToolSettings.doubleTapEnabled) return@hookBefore
+                if (!AiConfig.isMasterEnabled) return@hookBefore
+                val entry = AiToolSettings.entry
+                if (entry != AiToolSettings.Entry.SUGGEST && entry != AiToolSettings.Entry.DOUBLE_TAP) return@hookBefore
                 if (activity.isFinishing || activity.isDestroyed) return@hookBefore
                 val watcher = watchers.getOrPut(activity) { TapWatcher(ViewConfiguration.get(activity).scaledTouchSlop) }
                 if (watcher.onTouch(event)) onDoubleTap(activity, event)
@@ -63,10 +65,18 @@ object AiSuggestGesture : ApiFeature() {
     }
 
     private fun onDoubleTap(activity: Activity, event: MotionEvent) {
-        if (!AiConfig.isMasterEnabled || !AiToolSettings.doubleTapEnabled) return
+        if (!AiConfig.isMasterEnabled) return
         val footer = visibleFooter(activity) ?: return
         val rect = Rect()
         if (footer.getGlobalVisibleRect(rect) && rect.contains(event.x.toInt(), event.y.toInt())) return
+        if (AiToolSettings.entry == AiToolSettings.Entry.DOUBLE_TAP) {
+            val current = WeCurrentConversationApi.value
+            if (WeCurrentConversationApi.chatFooter === footer && isCurrentFooter(activity, footer, current)) {
+                AiAssistantMenus.showTools(activity, current)
+            }
+            return
+        }
+        if (!AiToolSettings.doubleTapEnabled) return
         val talker = conversation(activity, footer) ?: return
         if (!isCurrentFooter(activity, footer, talker)) return
         if (AiSuggestOverlay.refreshFor(footer, talker)) return

@@ -61,13 +61,10 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
             )
         }
     }
-    private val methodMvvmGetView by dexMethod {
+    private val methodMvvmGetView by dexMethod(allowFailure = true) {
         matcher {
             declaredClass {
-                usingEqStrings(
-                    "MicroMsg.ConversationAdapter.MvvmConversationAdapter",
-                    "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d",
-                )
+                usingEqStrings("MicroMsg.ConversationAdapter.MvvmConversationAdapter")
             }
             name = "getView"
             paramTypes("int", "android.view.View", "android.view.ViewGroup")
@@ -76,8 +73,8 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        hookBinding(methodLegacyGetView)
-        hookBinding(methodMvvmGetView)
+        listOf(methodLegacyGetView, methodMvvmGetView).filterNot { it.isPlaceholder }
+            .distinctBy { it.getDescriptorString() }.forEach(::hookBinding)
     }
 
     fun addListener(listener: IBindViewListener) {
@@ -121,12 +118,14 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
             val row = result as? View ?: return@hookAfter
             val adapter = thisObject as? BaseAdapter ?: return@hookAfter
             val position = args[0] as? Int ?: return@hookAfter
+            val count = adapter.count
+            if (position !in 0 until count) return@hookAfter
             val conversation = adapter.getItem(position) ?: return@hookAfter
             val bindContext = BindContext(
                 position = position,
-                itemCount = adapter.count,
+                itemCount = count,
                 previousConversation = if (position > 0) adapter.getItem(position - 1) else null,
-                nextConversation = if (position + 1 < adapter.count) adapter.getItem(position + 1) else null,
+                nextConversation = if (position + 1 < count) adapter.getItem(position + 1) else null,
             )
             if (latestAdapter?.get() !== adapter) latestAdapter = WeakReference(adapter)
             (args[2] as? ListView)?.let { listView ->

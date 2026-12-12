@@ -37,7 +37,7 @@ import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.android.showToast
-import java.util.Collections
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.abs
 
@@ -147,9 +147,8 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
         var isDnd: Boolean = false,
     )
 
-    // WeakHashMap: entries are removed automatically once the recycled row view is GC'd.
-    private val states: MutableMap<View, SwipeState> =
-        Collections.synchronizedMap(WeakHashMap())
+    // SwipeState 通过 wrapper.parent 指回行，值也要弱引用。绑定和卸载均在 UI 线程执行。
+    private val states = WeakHashMap<View, WeakReference<SwipeState>>()
 
     // At most one row is open at a time (iOS behavior). Weak so it can't leak a row view.
     @SuppressLint("StaticFieldLeak")
@@ -189,7 +188,25 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
     }
 
     override fun onDisable() {
-        states.clear()
+        runOnUiThread {
+            if (isActive) return@runOnUiThread
+            for ((row, ref) in states) {
+                val state = ref.get() ?: continue
+                resetRow(state)
+                state.talker = null
+                state.conversation = null
+                val listener = getAttachedTouchListener(row) as? SwipeTouchListener
+                if (listener?.state === state) row.setOnTouchListener(listener.delegate)
+                val wrapper = state.wrapper as? FrameLayout ?: continue
+                val content = state.content ?: continue
+                if (row !is ViewGroup || wrapper.parent !== row || content.parent !== wrapper) continue
+                val index = row.indexOfChild(wrapper)
+                wrapper.removeView(content)
+                row.removeViewAt(index)
+                row.addView(content, index, wrapper.layoutParams)
+            }
+            states.clear()
+        }
     }
 
     //── row binding: attach the swipe listener + keep talker / conversation fresh ─
@@ -206,21 +223,32 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
                     thisObject.reflekt()
                         .firstMethod { name = "getItem"; parameterCount = 1 }
                         .invoke(position)
-                }.getOrNull() ?: return@hookAfter
-
-                val talker = runCatching {
-                    conversation.reflekt()
-                        .firstFieldOrNull { name = "field_username"; superclass() }
-                        ?.get() as? String
                 }.getOrNull()
 
-                val ctx = view.context
-                val state = states.getOrPut(view) {
-                    SwipeState(
-                        touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop,
-                        flyOutThreshold = FLY_OUT_THRESHOLD_DP.dpToPx(ctx).toFloat(),
-                    )
+                // 8.0.81 的会话包装对象通过 getKey 提供用户名，旧版仍可读字段。
+                val talker = conversation?.let { model ->
+                    runCatching { model.javaClass.getMethod("getKey").invoke(model) as? String }
+                        .getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
+                            model.reflekt()
+                                .firstFieldOrNull { name = "field_username"; superclass() }
+                                ?.get() as? String
+                    }.getOrNull()
                 }
+                if (talker.isNullOrBlank() || talker == "message_fold") {
+                    states[view]?.get()?.let { state ->
+                        resetRow(state)
+                        state.talker = null
+                        state.conversation = null
+                        state.wrapper?.visibility = if (talker == "message_fold") View.GONE else View.VISIBLE
+                    }
+                    return@hookAfter
+                }
+
+                val ctx = view.context
+                val state = states[view]?.get() ?: SwipeState(
+                    touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop,
+                    flyOutThreshold = FLY_OUT_THRESHOLD_DP.dpToPx(ctx).toFloat(),
+                ).also { states[view] = WeakReference(it) }
                 state.talker = talker
                 state.conversation = conversation
 
@@ -245,7 +273,7 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
     // per row and tagged so re-binds don't wrap twice.
     private fun setUpRow(row: View, s: SwipeState) {
         // Already wrapped this row (state is keyed by the row view, stable across recycles).
-        if (s.wrapper != null) return
+        s.wrapper?.let { it.visibility = View.VISIBLE; return }
 
         val group = row as? ViewGroup ?: return
 
@@ -419,8 +447,9 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
     @SuppressLint("ClickableViewAccessibility")
     private fun attachSwipeListener(view: View, state: SwipeState) {
         val current = getAttachedTouchListener(view)
-        if (current is SwipeTouchListener) return // already wrapped for this stream
-        view.setOnTouchListener(SwipeTouchListener(state, current))
+        if (current is SwipeTouchListener && current.state === state) return
+        val delegate = if (current is SwipeTouchListener) current.delegate else current
+        view.setOnTouchListener(SwipeTouchListener(state, delegate))
     }
 
     // Reads the View's current OnTouchListener out of its ListenerInfo.
@@ -435,6 +464,7 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
 
     // ── gesture ──────────────────────────────────────────────────────────────
     private fun handleSwipe(v: View, s: SwipeState, event: MotionEvent): Boolean {
+        if (!isActive || s.talker == null) return false
         val content = s.content ?: return false
         if (s.activeButtons.isEmpty()) return false
         return when (event.actionMasked) {

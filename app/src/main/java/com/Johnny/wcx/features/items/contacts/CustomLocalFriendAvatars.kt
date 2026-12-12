@@ -48,7 +48,6 @@ import dev.ujhhgtg.reflekt.utils.toClass
 import com.Johnny.wcx.activity.TransparentActivity
 import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.dexkit.abc.IResolveDex
-import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.WeConversationApi
@@ -141,10 +140,12 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
         }
     }
 
-    private val classAvatarDrawable by dexClass {
-        searchPackages("com.tencent.mm.feature.avatar")
+    // 8.0.81 不再保留旧包名和 imageView is null 日志，按三参加载方法单独识别。
+    private val methodAvatarWithFlag by dexMethod(allowFailure = true) {
         matcher {
-            usingEqStrings("MicroMsg.AvatarDrawable", "imageView is null", "?access_token=")
+            usingEqStrings("MicroMsg.AvatarDrawable")
+            paramTypes("android.widget.ImageView", "java.lang.String", "boolean")
+            returnType(Void.TYPE)
         }
     }
 
@@ -155,7 +156,7 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
     // （头像替换是幂等覆盖，多点 hook 无副作用，且能覆盖聊天/通讯录/朋友圈不同入口）。
     private val methodFeatureAvatarSimple1 by dexMethod(allowMultiple = true, allowFailure = true) {
         matcher {
-            declaredClass(classAvatarDrawable.clazz)
+            declaredClass { usingEqStrings("MicroMsg.AvatarDrawable", "?access_token=") }
             paramTypes(
                 "android.widget.ImageView",
                 "java.lang.String"
@@ -198,7 +199,7 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
     }
 
     // com.tencent.mm.pluginsdk.ui.u.b
-    private val methodConversationAvatar by dexMethod {
+    private val methodConversationAvatar by dexMethod(allowFailure = true) {
         searchPackages("com.tencent.mm.pluginsdk.ui")
         matcher {
             usingEqStrings("MicroMsg.AvatarDrawable", "imageView is null")
@@ -255,6 +256,7 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
 
         val hookTargets = listOf(
             "methodConversationAvatar" to methodConversationAvatar,
+            "methodAvatarWithFlag" to methodAvatarWithFlag,
             "methodMvvmLoadAvatar1" to methodMvvmLoadAvatar1,
             "methodMvvmLoadAvatar2" to methodMvvmLoadAvatar2,
             "methodFeatureAvatarSimple1" to methodFeatureAvatarSimple1,
@@ -273,7 +275,7 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
             val targets = delegate.candidateMethods().ifEmpty {
                 if (name == "methodFeatureAvatarSimple1") {
                     runCatching {
-                        classAvatarDrawable.clazz.declaredMethods.filter { method ->
+                        delegate.method.declaringClass.declaredMethods.filter { method ->
                             method.returnType == Void.TYPE &&
                                 method.parameterTypes.contentEquals(
                                     arrayOf(ImageView::class.java, String::class.java)

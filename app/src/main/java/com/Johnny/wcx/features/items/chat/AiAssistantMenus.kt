@@ -56,9 +56,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal object AiToolSettings {
-    var doubleTapEnabled: Boolean
-        get() = WePrefs.getBoolOrDef("ai_workbench_double_tap", true)
-        set(value) { WePrefs.putBool("ai_workbench_double_tap", value) }
+    enum class Entry(val label: String) {
+        SUGGEST("双击回复建议"), DOUBLE_TAP("双击打开工具"), LONG_PRESS("长按消息打开工具"), OFF("关闭快捷入口")
+    }
+
+    var entry: Entry
+        get() {
+            val saved = WePrefs.getStringOrDef("ai_workbench_entry_mode", "")
+            return Entry.entries.firstOrNull { it.name == saved }
+                ?: if (WePrefs.getBoolOrDef("ai_workbench_double_tap", true)) Entry.SUGGEST else Entry.OFF
+        }
+        set(value) { WePrefs.putString("ai_workbench_entry_mode", value.name) }
+
+    val doubleTapEnabled: Boolean get() = entry == Entry.SUGGEST
 
     fun enabled(tool: AiTool): Boolean = WePrefs.getBoolOrDef("ai_workbench_tool_${tool.name}", true)
 
@@ -116,6 +126,46 @@ object AiAssistantMenus : ApiFeature() {
                     if (tool == AiTool.IMAGE) showAiTool(view.context, tool, talker = msg.talker, imageId = msg.serverId)
                     else showAiTool(view.context, tool, talker = msg.talker, selectedText = msg.actualContent)
                 },
+            )
+        } + WeChatMessageContextMenuApi.MenuItem(
+            id = 777900,
+            text = "AI 助手",
+            drawable = SendIcon,
+            imageVector = MaterialSymbols.Outlined.Send,
+            isSupported = { msg ->
+                AiConfig.isMasterEnabled && AiToolSettings.entry == AiToolSettings.Entry.LONG_PRESS &&
+                    AiAssistantTools.visible(msg.talker) && inputTools.any(::available)
+            },
+            multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Unsupported,
+            onClick = { view, _, msg ->
+                if (AiToolSettings.entry == AiToolSettings.Entry.LONG_PRESS) showTools(view.context, msg.talker)
+            },
+        )
+    }
+
+    internal fun showTools(context: Context, talker: String) {
+        val footer = WeCurrentConversationApi.chatFooter ?: return
+        if (WeCurrentConversationApi.value != talker || !footer.isShown) return
+        val actions = inputActions(context, footer)
+        if (actions.isEmpty()) {
+            showToast(context, "当前会话没有可用的 AI 工具")
+            return
+        }
+        showComposeDialog(context) {
+            AlertDialogContent(
+                title = { Text("AI 助手") },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        actions.forEach { action ->
+                            TextButton(onClick = {
+                                onDismiss()
+                                if (WeCurrentConversationApi.value == talker && footer.isShown &&
+                                    action.isSupported(context, footer)) action.onClick(context, footer)
+                            }) { Text(action.label) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
             )
         }
     }
