@@ -270,7 +270,7 @@ private fun saveLogFile(context: Context, file: Path) {
 // Bottom padding so scrollable content clears the floating bar (mirrors SettingsActivity's inset).
 private val LOGS_BOTTOM_INSET = 88.dp
 
-private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH, "Native 崩溃" to LogKind.NATIVE)
+private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH, "原生崩溃" to LogKind.NATIVE)
 
 // ---------------------------------------------------------------------------
 //  Page 2 — Logs
@@ -294,7 +294,30 @@ fun LogsPager() {
     // Bumping this key forces the visible tab to re-list its files and re-read the selection.
     var refreshKey by remember { mutableIntStateOf(0) }
     // The file currently selected in the visible tab, hoisted so the toolbar can share/save it.
-    var currentFile by remember { mutableStateOf<Path?>(null) }
+    var currentFile by remember(kind) { mutableStateOf<Path?>(null) }
+    var clearTarget by remember { mutableStateOf<LogKind?>(null) }
+    clearTarget?.let { target ->
+        val label = LOG_TABS[target.ordinal].first
+        MiuixConfirmDialog(
+            show = true,
+            title = "清空全部$label？",
+            message = "将删除此类别下所有日期的日志文件，无法撤销。其他类别不会受影响。",
+            confirmText = "确认清空",
+            onDismiss = { clearTarget = null },
+            onConfirm = {
+                clearTarget = null
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        when (target) {
+                            LogKind.RUN -> WeLogger.clearRunLogs()
+                            LogKind.CRASH, LogKind.NATIVE -> CrashLogsManager.clearCrashLogs(native = target == LogKind.NATIVE)
+                        }
+                    }
+                    refreshKey++
+                }
+            },
+        )
+    }
     var isRefreshing by remember { mutableStateOf(false) }
 
     val scrollBehavior = MiuixScrollBehavior()
@@ -323,7 +346,7 @@ fun LogsPager() {
                     }) {
                         Icon(
                             imageVector = MaterialSymbols.Outlined.Share,
-                            contentDescription = "分享",
+                            contentDescription = "分享当前日志文件",
                             tint = MiuixTheme.colorScheme.onBackground,
                         )
                     }
@@ -333,7 +356,7 @@ fun LogsPager() {
                     }) {
                         Icon(
                             imageVector = MaterialSymbols.Outlined.Save,
-                            contentDescription = "保存",
+                            contentDescription = "保存当前日志文件",
                             tint = MiuixTheme.colorScheme.onBackground,
                         )
                     }
@@ -362,21 +385,9 @@ fun LogsPager() {
                                     },
                                 ),
                                 DropdownItem(
-                                    text = "清空",
+                                    text = "清空本类全部日志",
                                     icon = { m -> Icon(MaterialSymbols.Outlined.Delete_sweep, null, m) },
-                                    onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                when (kind) {
-                                                    LogKind.RUN -> WeLogger.clearRunLogs()
-
-                                                    LogKind.CRASH, LogKind.NATIVE ->
-                                                        CrashLogsManager.clearCrashLogs(native = kind == LogKind.NATIVE)
-                                                }
-                                            }
-                                            refreshKey++
-                                        }
-                                    },
+                                    onClick = { clearTarget = kind },
                                 ),
                             ),
                         )
@@ -629,7 +640,7 @@ private fun RunLogCard(entry: RunLogEntry) {
                 if (isLong) {
                     IconButton(
                         onClick = { expanded = !expanded },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = MaterialSymbols.Outlined.Expand_more,
@@ -713,9 +724,9 @@ private fun LogsEmpty(text: String) {
 /** Log-level chip background color, matching the run-log level chars WeLogger emits. */
 private fun levelColor(level: Char): Color = when (level) {
     'E', 'F', 'A' -> Color(0xFFD32F2F)
-    'W' -> Color(0xFFF57C00)
-    'I' -> Color(0xFF388E3C)
-    'D' -> Color(0xFF1976D2)
+    'W' -> Color(0xFF985000)
+    'I' -> Color(0xFF236D3D)
+    'D' -> Color(0xFF155DA7)
     'V' -> Color(0xFF757575)
-    else -> Color(0xFF9E9E9E)
+    else -> Color(0xFF616161)
 }

@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ListItem
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.Terminal
+import com.Johnny.wcx.ui.content.MiuixSmallTitle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -45,11 +49,13 @@ fun ScriptsPager(
 
     MiuixListScaffold(title = "脚本", blurTopBar = false, horizontalPadding = 0.dp) {
         item {
-            Surface(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            MiuixSmallTitle(text = "运行环境", modifier = Modifier.padding(start = 12.dp, top = 8.dp))
+            Surface(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), shape = MaterialTheme.shapes.large) {
                 ListItem(
                     modifier = Modifier.clickable { PythonScriptingFeature.onClick(activity) },
+                    leadingContent = { SettingsIcon(MaterialSymbols.Outlined.Terminal) },
                     headlineContent = { Text("Python 脚本") },
-                    supportingContent = { Text(if (Process.is64Bit()) "插件与运行时管理（需单独安装运行时）" else "此设备不支持 Python 运行时") },
+                    supportingContent = { Text(if (Process.is64Bit()) "管理 Python 脚本，运行时需单独安装" else "当前进程不支持 Python 运行时") },
                     trailingContent = {
                         Switch(
                             checked = pythonEnabled,

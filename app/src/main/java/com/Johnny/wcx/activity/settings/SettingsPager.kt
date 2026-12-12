@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
@@ -91,7 +92,6 @@ import com.composables.icons.materialsymbols.outlined.Qr_code
 import com.composables.icons.materialsymbols.outlined.Send
 import com.mikepenz.aboutlibraries.Libs
 import com.mikepenz.aboutlibraries.entity.Library
-import com.tencent.mm.ui.LauncherUI
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.aboutlibraries.AboutLibrariesProvider
 import com.Johnny.wcx.activity.TransparentActivity
@@ -120,6 +120,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -155,10 +156,62 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 //  Page 2 — Settings
 // ---------------------------------------------------------------------------
 
-@Composable
-fun SettingsPager(onOpenLicense: () -> Unit, onOpenAcknowledgements: () -> Unit) {
-    val context = LocalComponentActivity.current
+internal enum class SettingsSection(val title: String) {
+    DEVICE("设备与环境"), APPEARANCE("模块外观"), BACKUP("配置备份与恢复"),
+    ADVANCED("兼容与调试"), ABOUT("关于 WCX1"),
+}
 
+@Composable
+internal fun SettingsPager(onOpenSection: (SettingsSection) -> Unit, onOpenModuleHealth: () -> Unit) {
+    val context = LocalComponentActivity.current
+    MiuixListScaffold(title = "设置") {
+        item {
+            Spacer(Modifier.height(12.dp))
+            ProfileCard()
+        }
+        item {
+            MiuixSmallTitle(text = "外观", modifier = Modifier.padding(top = 12.dp))
+            Card(Modifier.fillMaxWidth()) {
+                PrefArrow("模块外观", "WCX1 的配色与深浅模式", MaterialSymbols.Outlined.Brightness_medium) {
+                    onOpenSection(SettingsSection.APPEARANCE)
+                }
+                PrefArrow("微信主题工坊", "四页背景、文字、图标与气泡", MaterialSymbols.Outlined.Palette) {
+                    com.Johnny.wcx.features.items.beautify.ThemeStore.onClick(context)
+                }
+            }
+        }
+        item {
+            MiuixSmallTitle(text = "管理", modifier = Modifier.padding(top = 12.dp))
+            Card(Modifier.fillMaxWidth()) {
+                PrefArrow("配置备份与恢复", icon = MaterialSymbols.Outlined.Upload) { onOpenSection(SettingsSection.BACKUP) }
+                PrefArrow("兼容与调试", icon = MaterialSymbols.Outlined.Rule_settings) { onOpenSection(SettingsSection.ADVANCED) }
+                PrefArrow("模块自检", icon = MaterialSymbols.Outlined.Build_circle, onClick = onOpenModuleHealth)
+            }
+        }
+        item {
+            MiuixSmallTitle(text = "关于", modifier = Modifier.padding(top = 12.dp))
+            Card(Modifier.fillMaxWidth()) {
+                PrefArrow("关于 WCX1", "版本 ${BuildConfig.VERSION_NAME} · 检查更新与更新记录", MaterialSymbols.Outlined.Label) {
+                    onOpenSection(SettingsSection.ABOUT)
+                }
+            }
+        }
+        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
+    }
+}
+
+@Composable
+internal fun SettingsDetailScreen(
+    section: SettingsSection,
+    onBack: () -> Unit,
+    onOpenLicense: () -> Unit,
+    onOpenAcknowledgements: () -> Unit,
+) {
+    if (section == SettingsSection.DEVICE) {
+        DeviceInfoScreen(onBack)
+        return
+    }
+    val context = LocalComponentActivity.current
     var showClearConfirm by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateResult.UpdateAvailable?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -169,174 +222,158 @@ fun SettingsPager(onOpenLicense: () -> Unit, onOpenAcknowledgements: () -> Unit)
     UpdateErrorDialog(message = updateError, onDismiss = { updateError = null })
     ChangelogDialog(show = showChangelog, onDismiss = { showChangelog = false }, context = context)
 
-    MiuixListScaffold(title = "设置") {
-        // Account info card — shown at top of Settings tab.
-        item {
-            Spacer(Modifier.height(12.dp))
-            ProfileCard()
-        }
-
-        // 界面
-        item {
-            MiuixSmallTitle(text = "界面", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ThemeSection()
+    MiuixListScaffold(title = section.title, navigationIcon = {
+        IconButton(onClick = onBack) { Icon(MaterialSymbols.Outlined.Arrow_back, "返回") }
+    }) {
+        when (section) {
+            SettingsSection.DEVICE -> Unit
+            SettingsSection.APPEARANCE -> item {
+                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) { ThemeSection() }
             }
-        }
-
-        // 微信主题
-        item {
-            MiuixSmallTitle(text = "微信主题", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefArrow(
-                    title = "主题工坊",
-                    summary = "内置 6 款全局主题，全局沉浸壁纸（主页/通讯录/发现/我的 4 个界面，或全部界面）+ 对应气泡，支持透明度调节与备份恢复",
-                    icon = MaterialSymbols.Outlined.Palette,
-                    onClick = { com.Johnny.wcx.features.items.beautify.ThemeStore.onClick(context) },
-                )
-            }
-        }
-
-        // 调试
-        item {
-            MiuixSmallTitle(text = "调试", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefSwitch(
-                    key = Preferences.VERBOSE_LOG,
-                    title = "详细日志",
-                    summary = "输出高频日志 (这可能会暴露你的隐私信息）",
-                    icon = MaterialSymbols.Outlined.Frame_bug,
-                )
-                PrefSwitch(
-                    key = Preferences.SHOW_STARTUP_TOAST,
-                    title = "显示加载完成 Toast",
-                    summary = "全部功能加载完成后显示 Toast 提示",
-                    icon = MaterialSymbols.Outlined.Notifications,
-                )
-                PrefSwitch(
-                    key = Preferences.MATCH_GENERIC_WXID_EXP,
-                    title = "清理消息内容微信 ID 前缀时允许非标准 ID",
-                    summary = "允许处理不带 'wxid_' 前缀的微信 ID, 可能导致误伤消息原始内容 (实验性)",
-                    icon = MaterialSymbols.Outlined.Rule_settings,
-                )
-            }
-        }
-
-        // 兼容
-        item {
-            MiuixSmallTitle(text = "兼容", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefSwitch(
-                    key = Preferences.NO_DEX_RESOLVE,
-                    title = "禁用版本适配",
-                    summary = "不弹出 DEX 查找对话框，未适配功能将不会被加载",
-                    icon = MaterialSymbols.Outlined.Block,
-                )
-                PrefArrow(
-                    title = "重置适配信息",
-                    summary = "清除 DEX 缓存, 等待下次启动时重新适配",
-                    icon = MaterialSymbols.Outlined.Build_circle,
-                    onClick = { ResetDexCache.onClick(context) },
-                )
-                PrefSwitch(
-                    key = Preferences.RESET_DEX_ON_HOT_UPDATE,
-                    title = "宿主热更新时重新适配",
-                    summary = "宿主热更新时是否重置 DEX 缓存, 可能导致频繁重新适配 (实验性)",
-                    icon = MaterialSymbols.Outlined.Auto_delete,
-                )
-            }
-        }
-
-        // 配置
-        item {
-            MiuixSmallTitle(text = "配置", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefArrow(
-                    title = "导出配置",
-                    summary = "将模块配置导出为 JSON",
-                    icon = MaterialSymbols.Outlined.Upload,
-                    onClick = { exportConfig(context) },
-                )
-                PrefArrow(
-                    title = "导入配置",
-                    summary = "从 JSON 导入模块配置; JSON 中的配置将会与现有配置合并, 覆盖所有已存在的配置",
-                    icon = MaterialSymbols.Outlined.Download,
-                    onClick = { importConfig(context) },
-                )
-                PrefArrow(
-                    title = "清除配置",
-                    summary = "清除全部模块配置 (警告: 此操作不可逆!)",
-                    icon = MaterialSymbols.Outlined.Delete_forever,
-                    onClick = { showClearConfirm = true },
-                )
-            }
-        }
-
-        // 更新
-        item {
-            MiuixSmallTitle(text = "更新", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefArrow(
-                    title = "检查更新",
-                    summary = "立即检查模块是否有新版本并自动下载",
-                    icon = MaterialSymbols.Outlined.Update,
-                    onClick = {
-                        checkForUpdate(
-                            onAvailable = { updateInfo = it },
-                            onError = { updateError = it },
+            SettingsSection.ADVANCED -> {
+                // 调试
+                item {
+                    MiuixSmallTitle(text = "调试", modifier = Modifier.padding(top = 12.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        PrefSwitch(
+                            key = Preferences.VERBOSE_LOG,
+                            title = "详细日志",
+                            summary = "记录更多运行细节，可能包含隐私信息",
+                            icon = MaterialSymbols.Outlined.Frame_bug,
                         )
-                    },
-                )
-                PrefArrow(
-                    title = "更新记录",
-                    summary = "查看历史版本更新内容",
-                    icon = MaterialSymbols.Outlined.History,
-                    onClick = { showChangelog = true },
-                )
+                        PrefSwitch(
+                            key = Preferences.SHOW_STARTUP_TOAST,
+                            title = "加载完成后提示",
+                            summary = "微信加载模块功能后显示简短提示",
+                            icon = MaterialSymbols.Outlined.Notifications,
+                        )
+                        PrefSwitch(
+                            key = Preferences.MATCH_GENERIC_WXID_EXP,
+                            title = "清理消息内容微信 ID 前缀时允许非标准 ID",
+                            summary = "允许处理不带 'wxid_' 前缀的微信 ID, 可能导致误伤消息原始内容 (实验性)",
+                            icon = MaterialSymbols.Outlined.Rule_settings,
+                        )
+                    }
+                }
+
+                // 兼容
+                item {
+                    MiuixSmallTitle(text = "兼容", modifier = Modifier.padding(top = 12.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        PrefSwitch(
+                            key = Preferences.NO_DEX_RESOLVE,
+                            title = "禁用版本适配",
+                            summary = "不弹出 DEX 查找对话框，未适配功能将不会被加载",
+                            icon = MaterialSymbols.Outlined.Block,
+                        )
+                        PrefArrow(
+                            title = "重置适配信息",
+                            summary = "清除 DEX 缓存, 等待下次启动时重新适配",
+                            icon = MaterialSymbols.Outlined.Build_circle,
+                            onClick = { ResetDexCache.onClick(context) },
+                        )
+                        PrefSwitch(
+                            key = Preferences.RESET_DEX_ON_HOT_UPDATE,
+                            title = "宿主热更新时重新适配",
+                            summary = "宿主热更新时是否重置 DEX 缓存, 可能导致频繁重新适配 (实验性)",
+                            icon = MaterialSymbols.Outlined.Auto_delete,
+                        )
+                    }
+                }
+            }
+            SettingsSection.BACKUP -> {
+                // 配置
+                item {
+                    MiuixSmallTitle(text = "配置", modifier = Modifier.padding(top = 12.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        PrefArrow(
+                            title = "导出配置",
+                            summary = "将模块配置导出为 JSON",
+                            icon = MaterialSymbols.Outlined.Upload,
+                            onClick = { exportConfig(context) },
+                        )
+                        PrefArrow(
+                            title = "导入配置",
+                            summary = "覆盖同名项，空值删除对应项，保留其他配置",
+                            icon = MaterialSymbols.Outlined.Download,
+                            onClick = { importConfig(context) },
+                        )
+                        PrefArrow(
+                            title = "清除配置",
+                            summary = "清除后无法撤销，请先导出备份",
+                            icon = MaterialSymbols.Outlined.Delete_forever,
+                            onClick = { showClearConfirm = true },
+                        )
+                    }
+                }
+            }
+            SettingsSection.ABOUT -> {
+                // 更新
+                item {
+                    MiuixSmallTitle(text = "更新", modifier = Modifier.padding(top = 12.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        PrefArrow(
+                            title = "检查更新",
+                            summary = "发现新版本后，由你确认是否下载",
+                            icon = MaterialSymbols.Outlined.Update,
+                            onClick = {
+                                checkForUpdate(
+                                    onAvailable = { updateInfo = it },
+                                    onError = { updateError = it },
+                                )
+                            },
+                        )
+                        PrefArrow(
+                            title = "更新记录",
+                            summary = "查看历史版本更新内容",
+                            icon = MaterialSymbols.Outlined.History,
+                            onClick = { showChangelog = true },
+                        )
+                    }
+                }
+
+                // 关于
+                item {
+                    MiuixSmallTitle(text = "关于", modifier = Modifier.padding(top = 12.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        PrefArrow(
+                            title = "鸣谢名单",
+                            summary = "感谢为本模块提供基础和灵感的项目与作者",
+                            icon = MaterialSymbols.Outlined.Volunteer_activism,
+                            onClick = onOpenAcknowledgements,
+                        )
+                        PrefArrow(title = "版本", summary = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", icon = MaterialSymbols.Outlined.Label)
+                        PrefArrow(title = "构建提交时间", summary = formatEpoch(BuildConfig.BUILD_TIMESTAMP, true), icon = MaterialSymbols.Outlined.Build_circle)
+                        PrefArrow(
+                            title = "提示",
+                            summary = "牙膏要一点一点挤, 显卡要一刀一刀切, PPT 要一张一张放, 代码要一行一行写, 单个功能预计自出现在 commit 之日起, 三年内开发完毕",
+                            icon = MaterialSymbols.Outlined.Lightbulb_2,
+                        )
+                        PrefArrow(
+                            title = "开放源代码许可",
+                            summary = "本项目使用的开放源代码库许可",
+                            icon = MaterialSymbols.Outlined.License,
+                            onClick = onOpenLicense,
+                        )
+                        PrefArrow(
+                            title = "GitHub",
+                            summary = "Johnny520/wcx",
+                            icon = GitHubIcon,
+                            onClick = { "https://github.com/Johnny520/wcx".toUri().openInSystem(context, true) })
+                        PrefArrow(
+                            title = "TG 群组",
+                            summary = "@wcx12138",
+                            icon = MaterialSymbols.Outlined.Send,
+                            onClick = { "https://t.me/wcx12138".toUri().openInSystem(context, true) })
+                        PrefArrow(
+                            title = "项目主页",
+                            summary = "https://johnny520.github.io/Johnny/",
+                            icon = MaterialSymbols.Outlined.Public,
+                            onClick = { "https://johnny520.github.io/Johnny/".toUri().openInSystem(context, true) })
+                    }
+                }
             }
         }
-
-        // 关于
-        item {
-            MiuixSmallTitle(text = "关于", modifier = Modifier.padding(top = 12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PrefArrow(
-                    title = "鸣谢名单",
-                    summary = "感谢为本模块提供基础和灵感的项目与作者",
-                    icon = MaterialSymbols.Outlined.Volunteer_activism,
-                    onClick = onOpenAcknowledgements,
-                )
-                PrefArrow(title = "版本", summary = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", icon = MaterialSymbols.Outlined.Label)
-                PrefArrow(title = "构建提交时间", summary = formatEpoch(BuildConfig.BUILD_TIMESTAMP, true), icon = MaterialSymbols.Outlined.Build_circle)
-                PrefArrow(
-                    title = "提示",
-                    summary = "牙膏要一点一点挤, 显卡要一刀一刀切, PPT 要一张一张放, 代码要一行一行写, 单个功能预计自出现在 commit 之日起, 三年内开发完毕",
-                    icon = MaterialSymbols.Outlined.Lightbulb_2,
-                )
-                PrefArrow(
-                    title = "开放源代码许可",
-                    summary = "本项目使用的开放源代码库许可",
-                    icon = MaterialSymbols.Outlined.License,
-                    onClick = onOpenLicense,
-                )
-                PrefArrow(
-                    title = "GitHub",
-                    summary = "Johnny520/wcx",
-                    icon = GitHubIcon,
-                    onClick = { "https://github.com/Johnny520/wcx".toUri().openInSystem(context, true) })
-                PrefArrow(
-                    title = "TG 群组",
-                    summary = "@wcx12138",
-                    icon = MaterialSymbols.Outlined.Send,
-                    onClick = { "https://t.me/wcx12138".toUri().openInSystem(context, true) })
-                PrefArrow(
-                    title = "项目主页",
-                    summary = "https://johnny520.github.io/Johnny/",
-                    icon = MaterialSymbols.Outlined.Public,
-                    onClick = { "https://johnny520.github.io/Johnny/".toUri().openInSystem(context, true) })
-            }
-        }
-
         item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
 }
@@ -637,7 +674,7 @@ private fun PrefSwitch(
 }
 
 @Composable
-private fun PrefArrow(
+internal fun PrefArrow(
     title: String,
     summary: String? = null,
     icon: ImageVector? = null,
@@ -662,13 +699,24 @@ private fun PrefArrow(
 
 @Composable
 private fun PrefIcon(icon: ImageVector) {
-    Icon(
-        imageVector = icon,
-        contentDescription = null,
-        modifier = Modifier.padding(end = 6.dp),
-        tint = MiuixTheme.colorScheme.onBackground,
-    )
+    SettingsIcon(icon, Modifier.padding(end = 10.dp))
 }
+
+@Composable
+internal fun SettingsIcon(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 34.dp) {
+    val colors = androidx.compose.material3.MaterialTheme.colorScheme
+    val tint = when (icon) {
+        MaterialSymbols.Outlined.Palette, MaterialSymbols.Outlined.Brightness_medium -> colors.tertiary
+        MaterialSymbols.Outlined.Build_circle, MaterialSymbols.Outlined.Upload -> colors.secondary
+        MaterialSymbols.Outlined.Delete_forever -> colors.error
+        else -> colors.primary
+    }
+    Box(modifier.size(size).background(tint.copy(alpha = 0.10f), RoundedCornerShape(size / 3f)),
+        contentAlignment = Alignment.Center) {
+        Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(size * 0.6f), tint = tint)
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Config import / export / clear / update / search (migrated verbatim)
 // ---------------------------------------------------------------------------
@@ -720,49 +768,78 @@ private fun exportConfig(context: Context) {
     }
 }
 
+private fun importSummary(data: JsonObject): String {
+    var added = 0
+    var updated = 0
+    var removed = 0
+    for ((key, element) in data) {
+        val exists = WePrefs.containsKey(key)
+        when (element) {
+            JsonNull -> {
+                if (exists) removed++
+                continue
+            }
+            is JsonPrimitive -> require(element.isString || element.booleanOrNull != null ||
+                element.longOrNull != null || element.floatOrNull?.isFinite() == true)
+            is JsonArray -> require(element.all { it is JsonPrimitive && it.isString })
+            else -> error("不支持的配置类型")
+        }
+        if (exists) updated++ else added++
+    }
+    return "新增 ${added} 项，覆盖 ${updated} 项，删除 ${removed} 项。\n\n文件中未列出的配置会保留。建议先导出备份。"
+}
+
+private fun applyImport(data: JsonObject) {
+    for ((key, element) in data) {
+        when (element) {
+            JsonNull -> WePrefs.default.remove(key)
+            is JsonPrimitive -> when {
+                element.isString -> WePrefs.default.putString(key, element.content)
+                element.booleanOrNull != null -> WePrefs.putBool(key, element.boolean)
+                element.intOrNull != null -> WePrefs.putInt(key, element.int)
+                element.longOrNull != null -> WePrefs.putLong(key, element.long)
+                else -> WePrefs.putFloat(key, element.float)
+            }
+            is JsonArray -> WePrefs.default.putStringSet(key, element.mapTo(HashSet()) { it.jsonPrimitive.content })
+            else -> error("不支持的配置类型")
+        }
+    }
+}
+
 private fun importConfig(context: Context) {
-    TransparentActivity.launch(context) {
-        val importLauncher = registerForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
+    TransparentActivity.launch(context) launchActivity@{
+        val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) {
                 finish()
                 return@registerForActivityResult
             }
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val jsonString = LauncherUI.getInstance()!!.contentResolver.openInputStream(uri)?.use { fis ->
-                        fis.reader().readText()
-                    } ?: return@launch
-                    val jsonObject = DefaultJson.parseToJsonElement(jsonString).jsonObject
-                    for ((key, element) in jsonObject) {
-                        when (element) {
-                            is JsonNull -> WePrefs.default.remove(key)
-                            is JsonPrimitive -> when {
-                                element.isString -> WePrefs.default.putString(key, element.content)
-                                element.booleanOrNull != null && (element.content == "true" || element.content == "false") ->
-                                    WePrefs.putBool(key, element.boolean)
-
-                                element.longOrNull != null && element.intOrNull == null ->
-                                    WePrefs.putLong(key, element.long)
-
-                                element.intOrNull != null -> WePrefs.putInt(key, element.int)
-                                element.floatOrNull != null -> WePrefs.putFloat(key, element.float)
-                            }
-
-                            is JsonArray -> WePrefs.default.putStringSet(
-                                key,
-                                element.mapTo(HashSet()) { it.jsonPrimitive.content }
-                            )
-
-                            else -> Unit
+            lifecycleScope.launch read@{
+                val (data, summary) = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val json = checkNotNull(contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
+                        val data = DefaultJson.parseToJsonElement(json).jsonObject
+                        data to importSummary(data)
+                    }
+                }.getOrElse {
+                    showToastSuspend("无法读取配置，请检查文件格式")
+                    finish()
+                    return@read
+                }
+                if (isFinishing || isDestroyed) return@read
+                android.app.AlertDialog.Builder(this@launchActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("导入配置？")
+                    .setMessage(summary)
+                    .setOnCancelListener { finish() }
+                    .setNegativeButton("取消") { _, _ -> finish() }
+                    .setPositiveButton("导入") { _, _ ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            runCatching { applyImport(data) }
+                                .onSuccess { showToastSuspend("导入成功，重启微信后生效") }
+                                .onFailure { showToastSuspend("导入失败，请检查配置") }
+                            withContext(Dispatchers.Main) { finish() }
                         }
                     }
-                }.onFailure {
-                    showToastSuspend("导入失败!")
-                    WeLogger.e("WePrefs", "failed to import", it)
-                }.onSuccess { showToastSuspend("导入成功") }
-                withContext(Dispatchers.Main) { finish() }
+                    .show()
             }
         }
         importLauncher.launch(arrayOf("application/json"))
@@ -974,7 +1051,7 @@ private fun formatReleaseDate(isoDate: String): String {
 
 /** Two-button (cancel / confirm) miuix dialog. */
 @Composable
-private fun MiuixConfirmDialog(
+internal fun MiuixConfirmDialog(
     show: Boolean,
     title: String,
     message: String,

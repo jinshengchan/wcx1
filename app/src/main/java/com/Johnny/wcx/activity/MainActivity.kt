@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
         var showAboutDialog by remember { mutableStateOf(false) }
         var showConfirmDeleteTinkerDialog by remember { mutableStateOf(false) }
         var showConfirmDeleteModuleDataDialog by remember { mutableStateOf(false) }
+        var showRestartDialog by remember { mutableStateOf(false) }
         var showNoRootDialog by remember { mutableStateOf(false) }
         var showModifyHostPkgNameDialog by remember { mutableStateOf(false) }
         var shortcutError by remember { mutableStateOf<String?>(null) }
@@ -369,25 +370,7 @@ class MainActivity : ComponentActivity() {
 
                 ElevatedCard(
                     onClick = {
-                        if (!(Shell.isAppGrantedRoot() ?: false)) {
-                            showNoRootDialog = true
-                        } else {
-                            val userId = androidUserId
-                            val hostPkg =
-                                prefs.getString("host_pkg_name", PackageNames.WECHAT)!!
-                            Shell.cmd(
-                                "am force-stop --user $userId $hostPkg",
-                                "am start --user $userId -n $hostPkg/${PackageNames.WECHAT}.ui.LauncherUI"
-                            ).submit { result ->
-                                if (result.isSuccess) {
-                                    finishAndRemoveTask()
-                                } else {
-                                    shortcutError = (result.out + result.err)
-                                        .joinToString("\n")
-                                        .ifBlank { "无法启动微信 (包名: $hostPkg)" }
-                                }
-                            }
-                        }
+                        showRestartDialog = true
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -407,12 +390,12 @@ class MainActivity : ComponentActivity() {
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Text(
-                                text = "打开微信",
+                                text = "强制重启微信",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "一键强行停止并启动微信",
+                                text = "先停止当前微信进程，再重新打开",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -465,6 +448,41 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
+
+                if (showRestartDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showRestartDialog = false },
+                        title = { Text("强制重启微信？") },
+                        text = { Text("微信将被强制停止并重新启动，未发送的内容可能丢失。") },
+                        dismissButton = {
+                            TextButton(onClick = { showRestartDialog = false }) { Text("取消") }
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                showRestartDialog = false
+                                if (!(Shell.isAppGrantedRoot() ?: false)) {
+                                    showNoRootDialog = true
+                                } else {
+                                    val userId = androidUserId
+                                    val hostPkg =
+                                        prefs.getString("host_pkg_name", PackageNames.WECHAT)!!
+                                    Shell.cmd(
+                                        "am force-stop --user $userId $hostPkg",
+                                        "am start --user $userId -n $hostPkg/${PackageNames.WECHAT}.ui.LauncherUI"
+                                    ).submit { result ->
+                                        if (result.isSuccess) {
+                                            finishAndRemoveTask()
+                                        } else {
+                                            shortcutError = (result.out + result.err)
+                                                .joinToString("\n")
+                                                .ifBlank { "无法启动微信 (包名: $hostPkg)" }
+                                        }
+                                    }
+                                }
+                            }) { Text("强制重启") }
+                        },
+                    )
                 }
 
                 if (showModifyHostPkgNameDialog) {

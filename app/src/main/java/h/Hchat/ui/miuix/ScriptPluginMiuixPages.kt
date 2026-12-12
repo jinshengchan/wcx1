@@ -669,27 +669,14 @@ fun ScriptPluginSettingsContent(
     }
 
     Column {
-        // 脚本功能诊断入口：脚本开关开不起来/脚本不工作时，从这里直接看状态与原因。
         val apiReady = runCatching { WeChatApis.database() }.getOrNull() != null
         val readinessDetail = runCatching { ScriptPluginRuntime.scriptApiReadinessDetail() }
             .getOrNull().orEmpty()
         SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
-            ActionRow(
-                "脚本功能诊断",
-                if (apiReady) "运行时正常，可查看状态与日志" else "未就绪：${readinessDetail.ifBlank { "微信 API 未解析" }}",
-            ) { onOpenDiagnostics() }
-        }
-        SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
-            ActionRow(
-                "脚本常见问题",
-                "开关打不开 / 插件启用失败 / 改脚本要不要重启，看这里",
-            ) { onOpenFaq() }
-        }
-        SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
             PathSwitchRow(
                 globalEnabled,
                 "插件总开关",
-                "启动时自动加载已启用插件\n相关说明:\n请确认插件安全再进行加载,\n否则造成的后果需自行承担。",
+                "启动时加载已启用的插件。请仅加载可信来源的插件。",
                 onInfoClick = { showPluginRootDialog = true },
             ) { next ->
                 val old = globalEnabled
@@ -719,15 +706,19 @@ fun ScriptPluginSettingsContent(
                 onClose = { showPluginRootDialog = false }
             )
         }
-        SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
-            ActionRow("在线插件", "浏览、安装或上传社区脚本插件") {
-                onOpenMarket()
-            }
+        SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "插件管理")
+        SettingsCard {
+            ActionRow("本地插件管理", "排序、置顶、导入导出与批量管理", onOpenManager)
+            ActionRow("在线插件", "浏览、安装或上传社区插件", onOpenMarket)
         }
-        SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
-            ActionRow("本地插件管理", "排序、置顶、导入、导出或批量管理插件") {
-                onOpenManager()
-            }
+        SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "帮助与诊断")
+        SettingsCard {
+            ActionRow(
+                "脚本功能诊断",
+                if (apiReady) "数据库接口已就绪，查看其他检查项" else "未就绪：${readinessDetail.ifBlank { "微信 API 未解析" }}",
+                onOpenDiagnostics,
+            )
+            ActionRow("脚本常见问题", "排查启用失败、脚本更新与重启问题", onOpenFaq)
         }
         SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "本地插件(${plugins.size})")
         SettingsCard {

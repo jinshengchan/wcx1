@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
@@ -153,35 +154,44 @@ class SettingsActivity : ComponentActivity() {
 
 // 「密友功能」分类刻意放在列表**最后**（隐蔽入口，不显眼）。
 // 设置页搜索会显式排除该分类（见 FeaturesPager），避免随便搜一个词就把密友功能暴露出来。
-val FEATURE_CATEGORIES = listOf(
-    "聊天" to MaterialSymbols.Outlined.Chat,
-    "联系人与群组" to MaterialSymbols.Outlined.Contacts,
-    "红包与支付" to MaterialSymbols.Outlined.Payments,
-    "朋友圈" to MaterialSymbols.Outlined.Camera,
-    "系统与隐私" to MaterialSymbols.Outlined.Wand_stars,
-    "音视频通话" to MaterialSymbols.Outlined.Call,
-    "通知" to MaterialSymbols.Outlined.Notifications,
-    "界面美化" to MaterialSymbols.Outlined.Imagesearch_roller,
-    "公众号" to MaterialSymbols.Outlined.Newspaper,
-    "小程序" to MaterialSymbols.Outlined.Package_2,
-    "视频号" to MaterialSymbols.Outlined.Movie,
-    "个人资料" to MaterialSymbols.Outlined.Account_circle,
-    "调试" to MaterialSymbols.Outlined.Bug_report,
-    "脚本 (JS)" to MaterialSymbols.Outlined.Terminal,
-    "脚本 (Java)" to MaterialSymbols.Outlined.Terminal,
-    "娱乐" to MaterialSymbols.Outlined.Comedy_mask,
-    "批量操作" to MaterialSymbols.Outlined.Checklist,
-    "首页右上角菜单" to MaterialSymbols.Outlined.Add_circle,
-    "联系人详情页面" to MaterialSymbols.Outlined.Contact_page,
-    "密友功能" to MaterialSymbols.Outlined.Contacts,
+internal val FEATURE_GROUPS = listOf(
+    "沟通与消息" to listOf(
+        "聊天" to MaterialSymbols.Outlined.Chat,
+        "联系人与群组" to MaterialSymbols.Outlined.Contacts,
+        "朋友圈" to MaterialSymbols.Outlined.Camera,
+        "音视频通话" to MaterialSymbols.Outlined.Call,
+        "通知" to MaterialSymbols.Outlined.Notifications,
+    ),
+    "内容与服务" to listOf(
+        "红包与支付" to MaterialSymbols.Outlined.Payments,
+        "公众号" to MaterialSymbols.Outlined.Newspaper,
+        "小程序" to MaterialSymbols.Outlined.Package_2,
+        "视频号" to MaterialSymbols.Outlined.Movie,
+        "娱乐" to MaterialSymbols.Outlined.Comedy_mask,
+    ),
+    "外观与个人" to listOf(
+        "界面美化" to MaterialSymbols.Outlined.Imagesearch_roller,
+        "个人资料" to MaterialSymbols.Outlined.Account_circle,
+        "首页右上角菜单" to MaterialSymbols.Outlined.Add_circle,
+        "联系人详情页面" to MaterialSymbols.Outlined.Contact_page,
+    ),
+    "系统与工具" to listOf(
+        "系统与隐私" to MaterialSymbols.Outlined.Wand_stars,
+        "批量操作" to MaterialSymbols.Outlined.Checklist,
+        "脚本 (JS)" to MaterialSymbols.Outlined.Terminal,
+        "脚本 (Java)" to MaterialSymbols.Outlined.Terminal,
+        "调试" to MaterialSymbols.Outlined.Bug_report,
+        "密友功能" to MaterialSymbols.Outlined.Contacts,
+    ),
 )
 
 // ---------------------------------------------------------------------------
-//  Root: three-tab pager + floating bottom bar, with category drill-down
+//  Root: five-tab pager + floating bottom bar, with category drill-down
 // ---------------------------------------------------------------------------
 
 /** Navigation targets for the Settings activity's stack. */
 internal sealed interface SettingsNavTarget {
+    data class Section(val section: SettingsSection) : SettingsNavTarget
     data object Main : SettingsNavTarget
     data class Category(val name: String, val feature: String? = null) : SettingsNavTarget
     data object EnabledFeatures : SettingsNavTarget
@@ -225,14 +235,21 @@ private fun SettingsRoot(onFinish: () -> Unit) {
         when (screen) {
             SettingsNavTarget.Main -> MainPagerScreen(
                 onOpenCategory = { push(SettingsNavTarget.Category(it)) },
+                onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
+                onOpenSection = { push(SettingsNavTarget.Section(it)) },
                 onOpenEnabledFeatures = { push(SettingsNavTarget.EnabledFeatures) },
-                onOpenLicense = { push(SettingsNavTarget.License) },
-                onOpenAcknowledgements = { push(SettingsNavTarget.Acknowledgements) },
                 onOpenScriptMarket = { push(SettingsNavTarget.ScriptMarket) },
                 onOpenScriptManager = { push(SettingsNavTarget.ScriptManager) },
                 onOpenScriptDiagnostics = { push(SettingsNavTarget.ScriptDiagnostics) },
                 onOpenScriptFaq = { push(SettingsNavTarget.ScriptFaq) },
                 onOpenModuleHealth = { push(SettingsNavTarget.ModuleHealth) },
+            )
+
+            is SettingsNavTarget.Section -> SettingsDetailScreen(
+                section = screen.section,
+                onBack = pop,
+                onOpenLicense = { push(SettingsNavTarget.License) },
+                onOpenAcknowledgements = { push(SettingsNavTarget.Acknowledgements) },
             )
 
             is SettingsNavTarget.Category -> CategoryDetailScreen(
@@ -276,15 +293,16 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 private fun MainPagerScreen(
     onOpenCategory: (String) -> Unit,
     onOpenEnabledFeatures: () -> Unit,
-    onOpenLicense: () -> Unit,
-    onOpenAcknowledgements: () -> Unit,
+    onOpenFeature: (String, String) -> Unit,
+    onOpenSection: (SettingsSection) -> Unit,
     onOpenScriptMarket: () -> Unit,
     onOpenScriptManager: () -> Unit,
     onOpenScriptDiagnostics: () -> Unit,
     onOpenScriptFaq: () -> Unit,
     onOpenModuleHealth: () -> Unit,
 ) {
-    val pagerState = rememberPagerState(pageCount = { 5 })
+    val pagerState = rememberPagerState(pageCount = { TAB_ITEMS.size })
+    val featureList = rememberLazyListState()
     val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
     val scope = rememberCoroutineScope()
     val backdrop = rememberLayerBackdrop()
@@ -307,11 +325,18 @@ private fun MainPagerScreen(
             ) { page ->
                 when (page) {
                     0 -> HomePager(
-                        onOpenFeatures = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        onOpenFeatures = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(1)
+                                featureList.scrollToItem(0)
+                            }
+                        },
+                        onOpenFeature = onOpenFeature,
+                        onOpenSection = onOpenSection,
                         onOpenEnabledFeatures = onOpenEnabledFeatures,
                         onOpenModuleHealth = onOpenModuleHealth,
                     )
-                    1 -> FeaturesPager(onOpenCategory = onOpenCategory)
+                    1 -> FeaturesPager(onOpenCategory, onOpenEnabledFeatures, featureList)
                     2 -> ScriptsPager(
                         onOpenMarket = onOpenScriptMarket,
                         onOpenManager = onOpenScriptManager,
@@ -319,7 +344,7 @@ private fun MainPagerScreen(
                         onOpenFaq = onOpenScriptFaq,
                     )
                     3 -> LogsPager()
-                    else -> SettingsPager(onOpenLicense = onOpenLicense, onOpenAcknowledgements = onOpenAcknowledgements)
+                    else -> SettingsPager(onOpenSection, onOpenModuleHealth)
                 }
             }
         }
@@ -356,13 +381,14 @@ private fun MainPagerScreen(
             // settledPage — settledPage only updates when animateScrollToPage fully
             // finishes, so the icon would fill a beat after the pill has arrived.
             val target = pagerState.targetPage
+            val tabWidth = ((LocalConfiguration.current.screenWidthDp - 40) / TAB_ITEMS.size).coerceIn(48, 76).dp
             TAB_ITEMS.forEachIndexed { index, item ->
                 FloatingBottomBarItem(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                         scope.launch { pagerState.animateScrollToPage(index) }
                     },
-                    modifier = Modifier.defaultMinSize(minWidth = 76.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = tabWidth),
                 ) {
                     Crossfade(
                         targetState = index == target,
@@ -371,11 +397,11 @@ private fun MainPagerScreen(
                     ) { selected ->
                         if (selected) GradientIcon(
                             imageVector = item.filled,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             size = 24.dp,
                         ) else M3Icon(
                             imageVector = item.outlined,
-                            contentDescription = item.label,
+                            contentDescription = null,
                         )
                     }
                     M3Text(
@@ -419,6 +445,7 @@ fun MiuixListScaffold(
     // 内容左右内边距。脚本 Tab 内嵌 Hchat 内容（其 SettingsCard 自带 12dp），此处传 0 避免双重内边距。
     horizontalPadding: Dp = 12.dp,
     subtitle: String = "",
+    actions: @Composable () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
@@ -450,6 +477,7 @@ fun MiuixListScaffold(
                 subtitle = subtitle,
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { navigationIcon?.invoke() },
+                actions = { actions() },
             )
         },
         popupHost = {},
@@ -506,6 +534,7 @@ fun Modifier.groupedCardItem(index: Int, count: Int): Modifier {
 fun FeatureRow(
     item: BaseFeature,
     checked: Boolean,
+    groupPaused: Boolean = (item as? SwitchFeature)?.underArticleAdMaster == true && !com.Johnny.wcx.constants.Preferences.articleAdMasterEnabled,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val context = LocalComponentActivity.current
@@ -526,6 +555,15 @@ fun FeatureRow(
                 color = BasicComponentDefaults.summaryColor().color,
             )
         }
+        return
+    }
+
+    if (groupPaused) {
+        BasicComponent(
+            title = item.displayName,
+            summary = if (checked) "总开关已关闭，保留开启选择" else "总开关已关闭",
+            endActions = { androidx.compose.material3.Switch(checked, onCheckedChange = null, enabled = false) },
+        )
         return
     }
 
@@ -572,7 +610,7 @@ fun FeatureRow(
                 Spacer(Modifier.width(4.dp))
                 Icon(
                     imageVector = MaterialSymbols.Outlined.Settings,
-                    contentDescription = "Configurable",
+                    contentDescription = "可配置",
                     modifier = Modifier
                         .padding(end = if (!item.noSwitchWidget) 8.dp else 0.dp)
                         .size(20.dp),

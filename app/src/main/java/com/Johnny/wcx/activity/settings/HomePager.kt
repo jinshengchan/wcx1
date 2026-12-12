@@ -6,11 +6,16 @@ import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.Canvas
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,11 +43,21 @@ import com.composables.icons.materialsymbols.outlined.Build_circle
 import com.composables.icons.materialsymbols.outlined.Check_circle
 import com.composables.icons.materialsymbols.outlined.Phone_android
 import com.composables.icons.materialsymbols.outlined.Smartphone
-import com.composables.icons.materialsymbols.outlined.Sports_esports
+import com.composables.icons.materialsymbols.outlined.Arrow_back
+import com.composables.icons.materialsymbols.outlined.Chevron_right
+import com.composables.icons.materialsymbols.outlined.Search
+import com.composables.icons.materialsymbols.outlined.Wand_stars
+import com.composables.icons.materialsymbols.outlined.Palette
+import com.composables.icons.materialsymbols.outlined.Upload
+import com.composables.icons.materialsymbols.outlined.Update
+import com.composables.icons.materialsymbols.outlined.Settings
+import com.Johnny.wcx.ui.content.MiuixSmallTitle
+import com.Johnny.wcx.features.items.ai.AiWorkbench
+import com.Johnny.wcx.features.items.beautify.ThemeStore
+import top.yukonga.miuix.kmp.basic.IconButton
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.constants.Preferences
-import com.Johnny.wcx.features.core.FeaturesProvider
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.utils.AppUpdater
 import com.Johnny.wcx.utils.HostInfo
@@ -187,23 +201,21 @@ private fun safeOpenUrl(context: Context, url: String) {
 }
 
 @Composable
-fun HomePager(
+internal fun HomePager(
+    onOpenSection: (SettingsSection) -> Unit,
+    onOpenFeature: (String, String) -> Unit,
     onOpenFeatures: () -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenModuleHealth: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val enabledCount = enabledSettingsFeatures().size
-    val totalCount = remember { FeaturesProvider.ALL_HOOK_ITEMS.size }
+    val activity = LocalComponentActivity.current
+    val enabled = enabledSettingsFeatures()
 
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var isLatest by remember { mutableStateOf(false) }
     var isChecking by remember { mutableStateOf(true) }
 
-    // 设备信息：微信版本和运行环境在重组间保持稳定
-    val wechatVersion = remember { safeGetWeChatVersionInfo(context) }
-    val lspEnvironment = remember { detectOrReadLspEnvironment(context) }
-    val lspApiVersion = remember { safeGetLspApiVersion() }
+    val wechatVersion = remember { safeGetWeChatVersionInfo(activity) }
 
     LaunchedEffect(Unit) {
         isChecking = true
@@ -243,257 +255,122 @@ fun HomePager(
         isChecking = false
     }
 
-    MiuixListScaffold(title = "WCX", subtitle = "微信，解锁超能力，重构你的使用体验") {
-        // ---- 大状态卡片 ----
-        item {
-            Spacer(Modifier.height(8.dp))
-            ActivationCard(latestVersion, isLatest, isChecking)
-        }
-
-        // ---- 统计卡片 ----
-        item {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                CountCard(
-                    modifier = Modifier.weight(1f),
-                    icon = {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Sports_esports,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    },
-                    value = enabledCount.toString(),
-                    label = "已启用功能",
-                    onClick = onOpenEnabledFeatures,
-                )
-                CountCard(
-                    modifier = Modifier.weight(1f),
-                    icon = {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Smartphone,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    },
-                    value = totalCount.toString(),
-                    label = "全部功能",
-                    onClick = onOpenFeatures,
-                )
+    MiuixListScaffold(
+        title = "WCX1",
+        actions = {
+            IconButton(onClick = onOpenFeatures) {
+                Icon(MaterialSymbols.Outlined.Search, contentDescription = "搜索功能")
             }
-        }
-
-        // ---- 模块自检入口 ----
+        },
+    ) {
         item {
-            Spacer(Modifier.height(8.dp))
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenModuleHealth() },
+            val colors = MaterialTheme.colorScheme
+            Row(
+                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                    .background(Brush.linearGradient(listOf(colors.primary, colors.primary.copy(alpha = 0.88f))))
+                    .clickable { onOpenSection(SettingsSection.DEVICE) }.padding(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Outlined.Build_circle,
-                        contentDescription = null,
-                        tint = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "模块自检",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MiuixTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "检测整个模块的公共依赖与锚点，快速定位哪些功能失效",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(MaterialSymbols.Outlined.Check_circle, null, tint = colors.onPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("模块已激活", color = colors.onPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString(" · "),
+                        fontSize = 13.sp, color = colors.onPrimary)
+                    Row(Modifier.padding(top = 6.dp).background(colors.onPrimary.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("设备与环境", color = colors.onPrimary, fontSize = 13.sp)
+                        Icon(MaterialSymbols.Outlined.Chevron_right, null, Modifier.size(16.dp), tint = colors.onPrimary)
+                    }
+                }
+                Canvas(Modifier.size(84.dp)) {
+                    val w = size.width
+                    val points = listOf(0.1f to 0.34f, 0.3f to 0.72f, 0.5f to 0.34f, 0.7f to 0.72f, 0.9f to 0.34f)
+                    for (layer in 2 downTo 0) {
+                        val y = w * (layer - 1) * 0.13f
+                        points.zipWithNext { a, b ->
+                            drawLine(colors.onPrimary.copy(alpha = if (layer == 0) 0.94f else 0.22f),
+                                Offset(a.first * w, a.second * w + y), Offset(b.first * w, b.second * w + y),
+                                strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+                        }
                     }
                 }
             }
         }
-
-        // ---- 设备信息标题 ----
         item {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "设备信息",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            MiuixSmallTitle(text = "快捷入口", modifier = Modifier.padding(top = 12.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Shortcut("AI 助手", MaterialSymbols.Outlined.Wand_stars, Modifier.weight(1f)) { AiWorkbench.onClick(activity) }
+                    Shortcut("主题工坊", MaterialSymbols.Outlined.Palette, Modifier.weight(1f)) { ThemeStore.onClick(activity) }
+                    Shortcut("模块自检", MaterialSymbols.Outlined.Build_circle, Modifier.weight(1f), onOpenModuleHealth)
+                    Shortcut("配置备份", MaterialSymbols.Outlined.Upload, Modifier.weight(1f)) { onOpenSection(SettingsSection.BACKUP) }
+                }
+            }
         }
-
-        // ---- 设备信息卡片 ----
         item {
-            SystemInfoCard(wechatVersion, lspEnvironment, lspApiVersion, !safeIsHost())
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                MiuixSmallTitle(text = "已启用 · ${enabled.size}", modifier = Modifier.weight(1f))
+                Text("查看全部", modifier = Modifier.clickable(onClick = onOpenEnabledFeatures).padding(14.dp),
+                    color = MiuixTheme.colorScheme.primary, fontSize = 14.sp)
+            }
+            Card(Modifier.fillMaxWidth()) {
+                if (enabled.isEmpty()) {
+                    PrefArrow("暂未手动启用公开功能", "浏览功能分类", onClick = onOpenFeatures)
+                }
+                enabled.take(3).forEach { feature ->
+                    val category = feature.categories.first()
+                    PrefArrow(feature.displayName, icon = FEATURE_GROUPS.flatMap { it.second }.firstOrNull { it.first == category }?.second) {
+                        onOpenFeature(category, feature.name)
+                    }
+                }
+            }
         }
-
-        // ---- 底部留白 ----
         item {
-            Spacer(Modifier.height(CONTENT_BOTTOM_INSET))
+            MiuixSmallTitle(text = "版本更新", modifier = Modifier.padding(top = 12.dp))
+            Card(Modifier.fillMaxWidth()) {
+                val status = when {
+                    isChecking -> "正在检查更新…"
+                    isLatest -> "已是最新版本"
+                    latestVersion != null -> "有新版本 $latestVersion"
+                    else -> "检查失败，可手动重试"
+                }
+                PrefArrow(status, "当前版本 ${formatLocalVersion()}", MaterialSymbols.Outlined.Update) {
+                    onOpenSection(SettingsSection.ABOUT)
+                }
+            }
         }
+        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
 }
 
 @Composable
-private fun ActivationCard(latestVersion: String?, isLatest: Boolean, isChecking: Boolean) {
-    val isDark = isSystemInDarkTheme()
+private fun Shortcut(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(onClick = onClick).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsIcon(icon, size = 42.dp)
+        Text(label, fontSize = 13.sp, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+internal fun DeviceInfoScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val accentColor = if (MiuixTheme.isDynamicColor) {
-        MiuixTheme.colorScheme.primary
-    } else {
-        if (isDark) Color(0xFF4A90FF) else Color(0xFF2563EB)
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        onClick = { openLsposedManager(context) },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    modifier = Modifier.size(52.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Outlined.Check_circle,
-                        tint = accentColor,
-                        contentDescription = null,
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "模块已激活",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = formatLocalVersion(),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accentColor.copy(alpha = 0.1f))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = when {
-                            isChecking -> "检查中..."
-                            isLatest -> "已是最新版本"
-                            latestVersion != null -> "有更新"
-                            else -> "检查失败"
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TagChip(
-                    text = "当前版本 ${formatLocalVersion()}",
-                    color = accentColor,
-                )
-                if (!isChecking && latestVersion != null) {
-                    TagChip(
-                        text = "最新版本 $latestVersion",
-                        color = if (isDark) Color(0xFFFF6B35) else Color(0xFFE65100),
-                        textColor = Color.White,
-                    )
-                }
+    MiuixListScaffold(title = "设备与环境", navigationIcon = {
+        IconButton(onClick = onBack) { Icon(MaterialSymbols.Outlined.Arrow_back, "返回") }
+    }) {
+        item {
+            SystemInfoCard(remember { safeGetWeChatVersionInfo(context) }, remember { detectOrReadLspEnvironment(context) },
+                remember { safeGetLspApiVersion() }, !safeIsHost())
+        }
+        item {
+            Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                PrefArrow("打开 LSPosed 管理器", icon = MaterialSymbols.Outlined.Settings) { openLsposedManager(context) }
             }
         }
-    }
-}
-
-@Composable
-private fun TagChip(text: String, color: Color, textColor: Color = color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (textColor == color) color.copy(alpha = 0.1f) else color),
-    ) {
-        Text(
-            text = text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = textColor,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun CountCard(
-    modifier: Modifier,
-    icon: @Composable () -> Unit,
-    value: String,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Card(
-        modifier = modifier,
-        onClick = onClick,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.Start,
-        ) {
-            Box(
-                modifier = Modifier.size(40.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                icon()
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = value,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                color = MiuixTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
+        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
 }
 

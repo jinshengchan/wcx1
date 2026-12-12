@@ -642,7 +642,7 @@ fun ScriptDiagnosticsScreen(onBack: () -> Unit) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "一键修复") }
                 item {
                     SettingsCard {
-                        ActionRow("一键修复", "自动处理可自愈的问题（目录 / 开关 / 就绪阶段 / 重试 / 插件），修完自动复检并给出前后对比；需要适配的项会单独标出") {
+                        ActionRow("一键修复", "将开启插件总开关、检查目录并重载已启用的插件，完成后自动复检") {
                             startRun("一键修复", { scriptRepairSteps(context) }, "脚本修复结果")
                         }
                     }

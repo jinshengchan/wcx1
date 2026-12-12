@@ -1,26 +1,21 @@
 package com.Johnny.wcx.activity.settings
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.Switch as Material3Switch
 import androidx.compose.material3.Text as Material3Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import com.Johnny.wcx.ui.content.MiuixSmallTitle
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -41,9 +36,7 @@ import com.Johnny.wcx.features.items.easter_egg.AprilFools
 import com.Johnny.wcx.features.items.easter_egg.isAprilFools
 import com.Johnny.wcx.features.items.secret_friend.SecretFriendManager
 import com.Johnny.wcx.preferences.WePrefs
-import com.Johnny.wcx.ui.content.AlertDialogContent
 import com.Johnny.wcx.ui.content.TextButton
-import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToastSuspend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.constants.Preferences
 import top.yukonga.miuix.kmp.basic.Switch
 import org.json.JSONArray
@@ -72,7 +64,11 @@ import org.json.JSONArray
 // ---------------------------------------------------------------------------
 
 @Composable
-fun FeaturesPager(onOpenCategory: (String) -> Unit) {
+fun FeaturesPager(
+    onOpenCategory: (String) -> Unit,
+    onOpenEnabledFeatures: () -> Unit,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+) {
     val showAprilFools = remember { LocalDate.now().isAprilFools }
 
     val queryState = rememberTextFieldState()
@@ -91,7 +87,7 @@ fun FeaturesPager(onOpenCategory: (String) -> Unit) {
         else searchableItems.filter {
             it.name.contains(query, ignoreCase = true) ||
                     it.description.contains(query, ignoreCase = true) ||
-                    (it === AiWorkbench && "AI 回复助手".contains(query, ignoreCase = true))
+                    (it === AiWorkbench && "AI回复助手".contains(query.replace(" ", ""), ignoreCase = true))
         }.map { if (it.name in AI_REPLY_CHILDREN) AiWorkbench else it }.distinctBy { it.name }
     }
     val switchStates = remember { mutableStateMapOf<String, Boolean>() }
@@ -101,14 +97,14 @@ fun FeaturesPager(onOpenCategory: (String) -> Unit) {
     // back has dismissed the keyboard) rather than exiting the module settings.
     BackHandler(enabled = searching) { queryState.clearText() }
 
-    MiuixListScaffold(title = "功能") {
+    MiuixListScaffold(title = "功能", listState = listState) {
         item {
             TextField(
                 state = queryState,
                 modifier = Modifier
                     .padding(top = 12.dp)
                     .fillMaxWidth(),
-                label = "搜索功能",
+                label = "搜索功能或说明",
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = { defaultAction ->
@@ -175,6 +171,11 @@ fun FeaturesPager(onOpenCategory: (String) -> Unit) {
                 }
             }
         } else {
+            item {
+                Card(Modifier.padding(top = 12.dp).fillMaxWidth()) {
+                    PrefArrow("已启用功能", icon = MaterialSymbols.Outlined.Settings, onClick = onOpenEnabledFeatures)
+                }
+            }
             if (searchHistory.isNotEmpty()) {
                 item {
                     Card(Modifier.padding(top = 12.dp).fillMaxWidth()) {
@@ -221,25 +222,13 @@ fun FeaturesPager(onOpenCategory: (String) -> Unit) {
                 }
             }
 
-            item {
-                Card(
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .fillMaxWidth()
-                ) {
-                    FEATURE_CATEGORIES.forEach { (name, icon) ->
-                        ArrowPreference(
-                            title = name,
-                            startAction = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(end = 6.dp),
-                                    tint = MiuixTheme.colorScheme.onBackground,
-                                )
-                            },
-                            onClick = { onOpenCategory(name) },
-                        )
+            FEATURE_GROUPS.forEach { (label, categories) ->
+                item {
+                    MiuixSmallTitle(text = label, modifier = Modifier.padding(top = 12.dp))
+                    Card(Modifier.fillMaxWidth()) {
+                        categories.forEach { (name, icon) ->
+                            PrefArrow(name, icon = icon) { onOpenCategory(name) }
+                        }
                     }
                 }
             }
@@ -345,13 +334,10 @@ fun CategoryDetailScreen(
         )
     }
 
-    // 「文章去广告」组内两个子功能：只在弹窗里出现，不再平铺在分类列表里。
-    val governedItems = items.filterIsInstance<SwitchFeature>().filter { it.underArticleAdMaster }
+    // 受总开关控制的项目紧跟总开关，关闭时仍可看到已保存的选择。
     val visibleItems = if (hasArticleAdMaster) {
-        items.filterNot { (it as? SwitchFeature)?.underArticleAdMaster == true }
-    } else {
-        items
-    }
+        items.sortedByDescending { (it as? SwitchFeature)?.underArticleAdMaster == true }
+    } else items
 
     // 总开关行与列表合成一张卡（仅文章去广告组）：总开关占第 0 行，列表行顺延；
     // 密友分类中间隔着诊断卡，保持各自成卡。
@@ -361,45 +347,6 @@ fun CategoryDetailScreen(
     val leadingRows = if (isSecretFriendCategory) 2 else if (hasArticleAdMaster) 1 else 0
     val firstRow = if (focusedIndex >= 0) focusedIndex + leadingRows else 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = firstRow)
-
-    val activity = LocalComponentActivity.current
-
-    // 点总开关行（开关本身除外）弹出「文章去广告」弹窗，两个子开关在弹窗里分别拨动。
-    // 与 Markdown 渲染弹窗同款：showComposeDialog + AlertDialogContent + Material3 行。
-    fun openArticleAdGroupDialog() {
-        showComposeDialog(activity) {
-            AlertDialogContent(
-                title = { Material3Text("文章去广告") },
-                text = {
-                    Column {
-                        governedItems.forEach { feature ->
-                            val checked = switchStates[feature.name] ?: feature.configuredEnabled
-                            ListItem(
-                                modifier = Modifier.clickable {
-                                    val requested = !checked
-                                    if (feature.onBeforeToggle(requested, activity)) {
-                                        WePrefs.putBool(feature.name, requested)
-                                        feature.isEnabled = requested
-                                        switchStates[feature.name] = requested
-                                    }
-                                },
-                                trailingContent = { Material3Switch(checked, null) },
-                                supportingContent = { Material3Text(feature.description) },
-                                headlineContent = { Material3Text(feature.name) },
-                            )
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onDismiss) { Material3Text("关闭") } }
-            )
-        }
-    }
-
-    LaunchedEffect(focusedFeature) {
-        if (focusedFeature != null && governedItems.any { it.name == focusedFeature }) {
-            openArticleAdGroupDialog()
-        }
-    }
 
     // 总开关：切换后立即对该分类下所有开关生效（各功能自身开关状态保留）。
     fun applyMasterSwitch(next: Boolean) {
@@ -454,10 +401,6 @@ fun CategoryDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (hasArticleAdMaster) Modifier.clickable { openArticleAdGroupDialog() }
-                                else Modifier
-                            )
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -469,21 +412,12 @@ fun CategoryDetailScreen(
                                     fontWeight = FontWeight.Medium,
                                     color = MiuixTheme.colorScheme.onSurface,
                                 )
-                                if (hasArticleAdMaster) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = MaterialSymbols.Outlined.Settings,
-                                        contentDescription = "点开设置两个子开关",
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    )
-                                }
                             }
                             Text(
                                 text = if (isSecretFriendCategory) {
                                     "关闭后本分类下所有功能都不生效（各开关状态保留）"
                                 } else {
-                                    "关闭后两个文章去广告功能不生效（各开关状态保留）"
+                                    "仅控制下方两项，暂停时保留各自的选择"
                                 },
                                 fontSize = MiuixTheme.textStyles.body2.fontSize,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -520,6 +454,7 @@ fun CategoryDetailScreen(
                 FeatureRow(
                     item = item,
                     checked = switchStates[item.name] ?: false,
+                    groupPaused = (item as? SwitchFeature)?.underArticleAdMaster == true && !masterEnabled,
                     onCheckedChange = { switchStates[item.name] = it },
                 )
                 item.Ui()
