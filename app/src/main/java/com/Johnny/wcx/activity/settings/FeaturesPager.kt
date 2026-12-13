@@ -2,6 +2,7 @@ package com.Johnny.wcx.activity.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Arrow_back
+import com.composables.icons.materialsymbols.outlined.Delete
 import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.core.FeaturesProvider
 import com.Johnny.wcx.features.core.SwitchFeature
@@ -124,6 +126,13 @@ internal fun FeaturesPager(
     val switchStates = remember(visible) { mutableStateMapOf<String, Boolean>() }
     var searchHistory by remember { mutableStateOf(loadFeatureSearchHistory()) }
 
+    fun saveHistory(next: List<String>) {
+        if (next == searchHistory) return
+        if (next.isEmpty()) WePrefs.remove(FEATURE_SEARCH_HISTORY_KEY)
+        else WePrefs.putString(FEATURE_SEARCH_HISTORY_KEY, JSONArray(next).toString())
+        searchHistory = next
+    }
+
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
     BackHandler(enabled = visible && (hasInput || onlyEnabled)) {
@@ -142,11 +151,7 @@ internal fun FeaturesPager(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = { defaultAction ->
                     if (filteredItems.isNotEmpty()) {
-                        val next = updateFeatureSearchHistory(searchHistory, query)
-                        if (next != searchHistory) {
-                            WePrefs.putString(FEATURE_SEARCH_HISTORY_KEY, JSONArray(next).toString())
-                            searchHistory = next
-                        }
+                        saveHistory(updateFeatureSearchHistory(searchHistory, query))
                     }
                     defaultAction()
                 },
@@ -224,21 +229,36 @@ internal fun FeaturesPager(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("搜索历史", Modifier.weight(1f))
-                            TextButton(onClick = {
-                                WePrefs.remove(FEATURE_SEARCH_HISTORY_KEY)
-                                searchHistory = emptyList()
-                            }) { Material3Text("清空") }
+                            TextButton(onClick = { saveHistory(emptyList()) }) { Material3Text("清空全部") }
                         }
                         searchHistory.forEach { term ->
-                            ArrowPreference(
-                                title = term,
-                                onClick = {
-                                    queryState.edit {
-                                        replace(0, length, term)
-                                        selection = TextRange(length)
-                                    }
-                                },
-                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier.weight(1f).heightIn(min = 48.dp)
+                                        .clickable {
+                                            queryState.edit {
+                                                replace(0, length, term)
+                                                selection = TextRange(length)
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Text(term)
+                                }
+                                IconButton(
+                                    modifier = Modifier.size(48.dp),
+                                    onClick = { saveHistory(removeFeatureSearchHistoryEntry(searchHistory, term)) },
+                                ) {
+                                    DashboardIcon(
+                                        MaterialSymbols.Outlined.Delete, "删除搜索历史：$term",
+                                        Modifier.size(18.dp), tint = Dashboard.muted,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -346,6 +366,12 @@ private fun updateFeatureSearchHistory(history: List<String>, query: String): Li
     if (term.isEmpty()) return history
     return (listOf(term) + history.filterNot { it.equals(term, ignoreCase = true) })
         .take(FEATURE_SEARCH_HISTORY_LIMIT)
+}
+
+private fun removeFeatureSearchHistoryEntry(history: List<String>, term: String): List<String> {
+    val index = history.indexOf(term)
+    if (index < 0) return history
+    return history.toMutableList().apply { removeAt(index) }
 }
 
 private fun loadFeatureSearchHistory(): List<String> = runCatching {
