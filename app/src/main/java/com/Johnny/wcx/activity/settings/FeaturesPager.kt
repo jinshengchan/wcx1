@@ -49,6 +49,10 @@ import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.features.items.easter_egg.AprilFools
 import com.Johnny.wcx.features.items.easter_egg.isAprilFools
 import com.Johnny.wcx.features.items.secret_friend.SecretFriendManager
+import com.Johnny.wcx.features.core.BaseFeature
+import com.Johnny.wcx.features.core.ClickableFeature
+import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.utils.android.showToastSuspend
@@ -67,6 +71,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.Johnny.wcx.constants.Preferences
 import top.yukonga.miuix.kmp.basic.Switch
 import org.json.JSONArray
@@ -411,164 +418,373 @@ internal fun EnabledFeaturesScreen(
     }
 }
 
+/** Layout metadata only. New registrations fall through to a visible section. */
+private class CategoryLayout(
+    val subtitle: String?,
+    val fallback: String,
+    vararg groups: Pair<String, String>,
+) {
+    val sections = groups.map { (title, pattern) -> title to Regex(pattern) }
+}
+
+private val categoryLayouts by lazy {
+    mapOf(
+        "聊天" to CategoryLayout("语音、输入与会话工具", "会话与工具",
+            "消息与输入" to "输入|语音转文字|截图|AI 助手|翻译|边写边译|@所有人",
+            "语音与通话" to "语音|通话|铃声",
+            "图片与文件" to "图片|原图|文件|媒体|相册|表情|贴纸|面板",
+            "群聊" to "群成员|群内",
+            "消息操作" to "消息|撤回|转发|引用|发送|拍一拍"),
+        "联系人与群组" to CategoryLayout("联系人显示、群规则与本机统计", "群聊工具",
+            "联系人" to "好友|联系人|头像|备注|添加时间|微信 ID|朋友圈|附近|跳转对话|免打扰"),
+        "朋友圈" to CategoryLayout("朋友圈显示和本机导出", "显示",
+            "数据与记录" to "导出|查询|批量|防撤回", "互动与发布" to "转发|上传|点赞|集赞|评论|尾巴|编辑"),
+        "音视频通话" to CategoryLayout("来电界面与通话时的显示", "通话界面"),
+        "通知" to CategoryLayout("声音、免打扰和通知样式", "通知规则"),
+        "红包与支付" to CategoryLayout("红包设置、统计与支付相关选项", "支付与转账",
+            "红包与记录" to "红包"),
+        "公众号" to CategoryLayout("文章显示、网页与列表设置", "网页与列表"),
+        "小程序" to CategoryLayout("小程序入口和显示", "入口与显示", "广告设置" to "广告"),
+        "视频号" to CategoryLayout("媒体体验和稳定性", "显示与兼容"),
+        "娱乐" to CategoryLayout("独立的小工具和趣味设置", "趣味工具"),
+        "界面美化" to CategoryLayout("只调整外观，主题继续走专页", "外观设置",
+            "首页与导航" to "主页|首页|主屏幕|侧边栏|「我」"),
+        "个人资料" to CategoryLayout("微信资料相关设置", "资料显示"),
+        "首页右上角菜单" to CategoryLayout("管理首页顶部菜单入口", "菜单项目"),
+        "联系人详情页面" to CategoryLayout("联系人资料页的独立选项", "资料页显示"),
+        "系统与隐私" to CategoryLayout("本机清理与系统行为", "系统行为",
+            "本机工具" to "清理|扫描记录|运动|服务器|WeAgent|管理器|省电",
+            "显示与交互" to "屏幕|DPI|菜单|动画|提醒|卡包|跳转"),
+        "批量操作" to CategoryLayout("先选范围，再确认执行", "会话与导出",
+            "联系人与标签" to "好友|标签|公众号"),
+        "调试" to CategoryLayout("诊断和日志工具", "本地诊断", "崩溃与日志" to "崩溃|日志"),
+        "稳定性" to CategoryLayout("兼容性与稳定性", "稳定性"),
+    ) + listOf("脚本 (JS)", "脚本 (Java)", "脚本 (Python)").associateWith {
+        CategoryLayout("脚本入口与运行选项", "脚本管理")
+    }
+}
+
+private data class CategoryChoice(
+    val ordinal: Int,
+    val item: BaseFeature,
+    val checked: Boolean?,
+    val paused: Boolean,
+    val unavailable: String?,
+)
+
+private data class CategorySection(
+    val title: String,
+    val choices: List<CategoryChoice>,
+    val articleMaster: Boolean,
+)
+
+private fun categorySections(
+    category: String,
+    layout: CategoryLayout,
+    items: List<BaseFeature>,
+    articleEnabled: Boolean,
+): List<CategorySection> {
+    val groups = sortedMapOf<Int, MutableList<CategoryChoice>>()
+    items.forEachIndexed { ordinal, item ->
+        if (category !in item.categories || SwitchFeature.SECRET_FRIEND_CATEGORY in item.categories ||
+            item.name in CATEGORY_HIDDEN_ITEMS
+        ) return@forEachIndexed
+
+        val switch = item as? SwitchFeature
+        val child = category == "公众号" && switch?.underArticleAdMaster == true
+        val group = if (child) -1 else layout.sections.indexOfFirst { it.second.containsMatchIn(item.name) }
+            .takeIf { it >= 0 } ?: layout.sections.size
+        val canToggle = switch != null && !(item is ClickableFeature && item.noSwitchWidget)
+        groups.getOrPut(group) { mutableListOf() } += CategoryChoice(
+            ordinal, item, if (canToggle) switch.configuredEnabled else null,
+            child && !articleEnabled, item.unavailableReason,
+        )
+    }
+    return groups.map { (group, choices) ->
+        val heading = if (group == -1) "文章去广告" else layout.sections.getOrNull(group)?.first ?: layout.fallback
+        CategorySection(heading, choices, articleMaster = group == -1)
+    }
+}
+
+private fun filterCategory(
+    sections: List<CategorySection>,
+    query: String,
+    onlyEnabled: Boolean,
+): List<CategorySection> {
+    val term = query.trim()
+    if (term.isEmpty() && !onlyEnabled) return sections
+    // Search replaces the tabs; clearing the text restores the selected tab and its position.
+    return sections.mapNotNull { section ->
+        val choices = section.choices.filter { choice ->
+            val item = choice.item
+            if (term.isEmpty()) choice.checked == true && !choice.paused && choice.unavailable == null
+            else item.name.contains(term, ignoreCase = true) || item.description.contains(term, ignoreCase = true) ||
+                (item === AiWorkbench && (AI_REPLY_CHILDREN + "AI 回复助手").any {
+                    it.replace(" ", "").contains(term.replace(" ", ""), ignoreCase = true)
+                })
+        }
+        if (choices.isEmpty()) null else section.copy(choices = choices, articleMaster = section.articleMaster && term.isEmpty())
+    }
+}
+
+/** Match the LazyColumn's section headers and the optional master, not the ungrouped registry. */
+private fun categoryFocusIndex(sections: List<CategorySection>, name: String?): Int {
+    if (name == null) return 0
+    var index = 0
+    for (section in sections) {
+        index += if (section.articleMaster) 2 else 1
+        val match = section.choices.indexOfFirst { it.item.name == name }
+        if (match >= 0) return index + match
+        index += section.choices.size
+    }
+    return 0
+}
+
+private fun applyArticleMaster(sections: List<CategorySection>, next: Boolean) {
+    val group = sections.firstOrNull { it.articleMaster } ?: return
+    Preferences.articleAdMasterEnabled = next
+    // Only these controllers follow the shared preference. Never rewrite saved child choices.
+    group.choices.forEach { choice ->
+        val feature = choice.item as? SwitchFeature ?: return@forEach
+        if (feature.underArticleAdMaster) feature.isEnabled = feature.configuredEnabled
+    }
+}
+
 @Composable
-fun CategoryDetailScreen(
+internal fun CategoryDetailScreen(
     categoryName: String,
     onBack: () -> Unit,
     onOpenSecretFriendDiagnostics: () -> Unit,
     focusedFeature: String? = null,
+    active: Boolean = true,
 ) {
-    val items = remember(categoryName) {
-        FeaturesProvider.ALL_HOOK_ITEMS
-            .filter { categoryName in it.categories }
-            // 这两个已各自有独立入口（主题工坊在「微信主题」卡、底栏美化并入主题页），
-            // 不再在「界面美化」分类里重复出现。
-            .filterNot { it.name in CATEGORY_HIDDEN_ITEMS }
+    // The normal secret-friend entry uses its dedicated overview. Keep the legacy, explicit
+    // internal deep link separate: it must still land on the requested item, never offer search.
+    if (categoryName == SwitchFeature.SECRET_FRIEND_CATEGORY) {
+        FocusedSecretFriendScreen(onBack, onOpenSecretFriendDiagnostics, focusedFeature)
+        return
     }
-    val switchStates = remember(categoryName) {
-        mutableStateMapOf<String, Boolean>().apply {
-            items.forEach { put(it.name, (it as? SwitchFeature)?.configuredEnabled ?: false) }
-        }
+    val layout = remember(categoryName) { categoryLayouts[categoryName] ?: CategoryLayout(null, "功能设置") }
+    var searchVisible by rememberSaveable(categoryName) { mutableStateOf(false) }
+    var query by rememberSaveable(categoryName) { mutableStateOf("") }
+    var onlyEnabled by rememberSaveable(categoryName) { mutableStateOf(false) }
+    val revision = remember(categoryName) { mutableIntStateOf(0) }
+    // A pending confirmation must not retain the Activity. Refresh on completion, after a
+    // dialog gives back window focus, and when returning from another route in the stack.
+    val refresh: () -> Unit = remember(revision) { { revision.intValue += 1 } }
+    val foreground = active && LocalWindowInfo.current.isWindowFocused
+    val articleEnabled = remember(categoryName, foreground, revision.intValue) {
+        categoryName == "公众号" && Preferences.articleAdMasterEnabled
     }
-
-    val isSecretFriendCategory = categoryName == SwitchFeature.SECRET_FRIEND_CATEGORY
-    // 「文章去广告」总开关组住在「公众号」分类里：只管辖组内两个功能，分类里其他功能不受影响。
-    val hasArticleAdMaster = items.any { (it as? SwitchFeature)?.underArticleAdMaster == true }
-    var masterEnabled by remember(categoryName) {
-        mutableStateOf(
-            if (isSecretFriendCategory) Preferences.secretFriendMasterEnabled
-            else Preferences.articleAdMasterEnabled
-        )
+    val sections = remember(layout, foreground, revision.intValue, articleEnabled) {
+        categorySections(categoryName, layout, FeaturesProvider.ALL_HOOK_ITEMS, articleEnabled)
     }
-
-    // 受总开关控制的项目紧跟总开关，关闭时仍可看到已保存的选择。
-    val visibleItems = if (hasArticleAdMaster) {
-        items.sortedByDescending { (it as? SwitchFeature)?.underArticleAdMaster == true }
-    } else items
-
-    // 总开关行与列表合成一张卡（仅文章去广告组）：总开关占第 0 行，列表行顺延；
-    // 密友分类中间隔着诊断卡，保持各自成卡。
-    val mergeMasterIntoList = hasArticleAdMaster && !isSecretFriendCategory
-    val groupItemCount = visibleItems.size + if (mergeMasterIntoList) 1 else 0
-    val focusedIndex = visibleItems.indexOfFirst { it.name == focusedFeature }
-    val leadingRows = if (isSecretFriendCategory) 2 else if (hasArticleAdMaster) 1 else 0
-    val firstRow = if (focusedIndex >= 0) focusedIndex + leadingRows else 0
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = firstRow)
-
-    // 总开关：切换后立即对该分类下所有开关生效（各功能自身开关状态保留）。
-    fun applyMasterSwitch(next: Boolean) {
-        masterEnabled = next
-        if (isSecretFriendCategory) {
-            Preferences.secretFriendMasterEnabled = next
-            items.filterIsInstance<SwitchFeature>().forEach { feature ->
-                // 「密友名单管理」是密友名单编辑入口（无独立开关），直接跟随总开关；
-                // 其余功能按各自原有开关状态恢复。
-                feature.isEnabled = if (feature.name == SecretFriendManager.name) {
-                    next
-                } else {
-                    next && WePrefs.getBoolOrFalse(feature.name)
-                }
-            }
-            switchStates.keys.forEach { key ->
-                switchStates[key] = next && WePrefs.getBoolOrFalse(key)
-            }
-        } else {
-            // 「文章去广告」组：只动组内两个子功能，分类里其他功能不受影响。
-            Preferences.articleAdMasterEnabled = next
-            items.filterIsInstance<SwitchFeature>().filter { it.underArticleAdMaster }.forEach { feature ->
-                // The master gates effects; controllers and saved child choices remain.
-                feature.isEnabled = feature.configuredEnabled
-                switchStates[feature.name] = feature.configuredEnabled
-            }
-        }
+    val hasSwitches = sections.any { section -> section.choices.any { it.checked != null } }
+    val visible = remember(sections, query, onlyEnabled) { filterCategory(sections, query, onlyEnabled && hasSwitches) }
+    val allState = rememberLazyListState(initialFirstVisibleItemIndex = categoryFocusIndex(sections, focusedFeature))
+    val enabledState = rememberLazyListState()
+    val searchState = rememberLazyListState()
+    val listState = when {
+        query.isNotBlank() -> searchState
+        onlyEnabled && hasSwitches -> enabledState
+        else -> allState
     }
 
-    MiuixListScaffold(
+    fun closeSearch() {
+        query = ""
+        searchVisible = false
+    }
+
+    BackHandler(enabled = active && searchVisible) { closeSearch() }
+    CategoryDesignScaffold(
         title = categoryName,
-        listState = listState,
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = MaterialSymbols.Outlined.Arrow_back,
-                    contentDescription = "返回",
-                    tint = MiuixTheme.colorScheme.onBackground,
-                )
-            }
+        subtitle = layout.subtitle,
+        onBack = { if (searchVisible) closeSearch() else onBack() },
+        searchVisible = searchVisible,
+        query = query,
+        onSearchClick = { if (searchVisible) closeSearch() else searchVisible = true },
+        onQueryChange = { next ->
+            if (next != query && next.isNotBlank()) searchState.requestScrollToItem(0)
+            query = next
         },
+        showEnabledFilter = hasSwitches,
+        onlyEnabled = onlyEnabled,
+        onFilterChange = { onlyEnabled = it && hasSwitches },
+        listState = listState,
     ) {
-        if (items.isEmpty()) return@MiuixListScaffold
-
-        if (isSecretFriendCategory || hasArticleAdMaster) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .groupedCardItem(0, if (mergeMasterIntoList) groupItemCount else 1),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (isSecretFriendCategory) "密友功能总开关" else "文章去广告总开关",
-                                    fontSize = MiuixTheme.textStyles.headline1.fontSize,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                )
-                            }
-                            Text(
-                                text = if (isSecretFriendCategory) {
-                                    "关闭后本分类下所有功能都不生效（各开关状态保留）"
-                                } else {
-                                    "仅控制下方两项，暂停时保留各自的选择"
-                                },
-                                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                        Switch(checked = masterEnabled, onCheckedChange = ::applyMasterSwitch)
+        if (visible.isEmpty()) {
+            item(key = "empty") {
+                CategoryDesignEmpty(when {
+                    query.isNotBlank() -> "没有匹配的功能"
+                    onlyEnabled -> "本分类暂无已启用的功能"
+                    else -> "当前版本暂无相关设置"
+                })
+            }
+        }
+        visible.forEach { section ->
+            item(key = "section:${section.title}") { CategoryDesignSection(section.title) }
+            val offset = if (section.articleMaster) 1 else 0
+            val count = section.choices.size + offset
+            if (section.articleMaster) {
+                item(key = "article-master") {
+                    CategoryDesignCardItem(0, count) {
+                        CategoryDesignRow(
+                            title = "文章去广告总开关", summary = "仅控制文章去广告组，关闭时保留各项选择",
+                            icon = WcxIcons.ShieldCheck, checked = articleEnabled,
+                            onCheckedChange = { next ->
+                                applyArticleMaster(sections, next)
+                                refresh()
+                            },
+                        )
                     }
                 }
             }
-        }
-
-        if (isSecretFriendCategory) {
-            item {
-                Card(
-                    modifier = Modifier
-                        .padding(top = 8.dp)
-                        .fillMaxWidth(),
-                ) {
-                    ArrowPreference(
-                        title = "密友功能诊断",
-                        startAction = {},
-                        onClick = { onOpenSecretFriendDiagnostics() },
-                    )
+            itemsIndexed(section.choices, key = { _, row -> "feature:${row.ordinal}" }) { index, row ->
+                CategoryDesignCardItem(index + offset, count) {
+                    CategoryFeatureRow(categoryName, row, refresh)
+                    row.item.Ui()
                 }
             }
         }
+    }
+}
 
-        itemsIndexed(visibleItems, key = { _, item -> item.name }) { index, item ->
-            Column(
-                modifier = Modifier
-                    .then(if (index == 0 && !mergeMasterIntoList) Modifier.padding(top = 12.dp) else Modifier)
-                    .groupedCardItem(index + if (mergeMasterIntoList) 1 else 0, groupItemCount),
-            ) {
+private fun categoryIcon(category: String, choice: CategoryChoice): Pair<ImageVector, Tile> {
+    val name = choice.item.name
+    return when {
+        choice.item === AiWorkbench -> WcxIcons.Sparkles to Tile.Purple
+        "语音" in name -> WcxIcons.AudioLines to Tile.Blue
+        "图片" in name || "头像" in name || "截图" in name -> WcxIcons.Image to Tile.Purple
+        "防撤回" in name || "隐藏联系人" in name -> WcxIcons.ShieldCheck to Tile.Purple
+        "统计" in name || "记录" in name -> WcxIcons.ChartColumn to Tile.Orange
+        "通知" in name || "提醒" in name || "免打扰" in name -> WcxIcons.Bell to Tile.Blue
+        "分组" in name || "文件" in name -> WcxIcons.Folder to Tile.Green
+        "群聊管理" in name -> WcxIcons.UsersRound to Tile.Green
+        "网页" in name -> WcxIcons.Globe to Tile.Green
+        "去除文章广告" in name -> WcxIcons.ShieldCheck to Tile.Blue
+        "文章" in name -> WcxIcons.Newspaper to Tile.Purple
+        "卡片" in name -> WcxIcons.NotebookText to Tile.Orange
+        else -> {
+            val icon = FEATURE_GROUPS.asSequence().flatMap { it.second }
+                .firstOrNull { it.first == category }?.second ?: WcxIcons.LayoutGrid
+            icon to Tile.entries[choice.ordinal % 4]
+        }
+    }
+}
+
+@Composable
+private fun CategoryFeatureRow(category: String, choice: CategoryChoice, refresh: () -> Unit) {
+    val activity = LocalComponentActivity.current
+    val item = choice.item
+    val feature = item as? SwitchFeature
+    val reason = choice.unavailable
+    val pending = reason != null && item.dexDelegates.any { it.getDescriptorString().isNullOrEmpty() }
+    val (icon, tile) = categoryIcon(category, choice)
+    val status = when {
+        choice.paused -> if (choice.checked == true) "已保存 · 暂停" else "总开关已关闭"
+        pending -> "兼容性待确认"
+        reason != null -> "当前微信版本不支持"
+        else -> null
+    }
+    val summary = when {
+        choice.paused -> null
+        pending -> "尚未完成兼容性检测，暂时不能开启。"
+        reason != null -> reason
+        else -> item.description.takeIf { it.isNotBlank() }
+    }
+    CategoryDesignRow(
+        title = item.name,
+        summary = summary,
+        icon = icon,
+        tile = tile,
+        status = status,
+        checked = choice.checked,
+        switchEnabled = !choice.paused && (reason == null || choice.checked == true),
+        onCheckedChange = if (feature == null || choice.checked == null || choice.paused) null else { next ->
+            // A confirmation may call applyToggle later. Prefetching must not steal the callback.
+            val unavailable = if (next) feature.unavailableReason else null
+            if (unavailable != null) {
+                showToast(unavailable)
+            } else if (!feature.underArticleAdMaster || Preferences.articleAdMasterEnabled) {
+                feature.setToggleCompletionCallback { refresh() }
+                if (feature.onBeforeToggle(next, activity)) feature.applyToggle(next)
+            }
+        },
+        onOpen = if (item !is ClickableFeature || reason != null || choice.paused) null else {
+            {
+                if (choice.checked != null) item.setToggleCompletionCallback { refresh() }
+                runCatching { item.onClick(activity) }.onFailure {
+                    WeLogger.e("SettingsActivity", "onClick failed for ${item.displayName}", it)
+                    showToast("暂时无法打开此项设置")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun FocusedSecretFriendScreen(
+    onBack: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    focusedFeature: String?,
+) {
+    val items = remember {
+        FeaturesProvider.ALL_HOOK_ITEMS.filter {
+            SwitchFeature.SECRET_FRIEND_CATEGORY in it.categories && it.name !in CATEGORY_HIDDEN_ITEMS
+        }
+    }
+    val switchStates = remember { mutableStateMapOf<BaseFeature, Boolean>() }
+    var masterEnabled by remember { mutableStateOf(Preferences.secretFriendMasterEnabled) }
+    val focusedIndex = items.indexOfFirst { it.name == focusedFeature }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (focusedIndex < 0) 0 else focusedIndex + 2)
+    MiuixListScaffold(
+        title = SwitchFeature.SECRET_FRIEND_CATEGORY,
+        listState = listState,
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(MaterialSymbols.Outlined.Arrow_back, contentDescription = "返回")
+            }
+        },
+    ) {
+        item {
+            Column(Modifier.padding(top = 12.dp).groupedCardItem(0, 1)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("密友功能总开关", fontWeight = FontWeight.Medium,
+                            fontSize = MiuixTheme.textStyles.headline1.fontSize)
+                        Text("关闭后本分类下所有功能都不生效（各开关状态保留）",
+                            fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Switch(checked = masterEnabled, onCheckedChange = { next ->
+                        masterEnabled = next
+                        Preferences.secretFriendMasterEnabled = next
+                        items.filterIsInstance<SwitchFeature>().forEach { feature ->
+                            feature.isEnabled = if (feature === SecretFriendManager) next
+                            else next && WePrefs.getBoolOrFalse(feature.name)
+                        }
+                        switchStates.clear()
+                    })
+                }
+            }
+        }
+        item {
+            Card(Modifier.padding(top = 8.dp).fillMaxWidth()) {
+                ArrowPreference(title = "密友功能诊断", startAction = {}, onClick = onOpenDiagnostics)
+            }
+        }
+        itemsIndexed(items, key = { index, _ -> "secret:$index" }) { index, item ->
+            Column(Modifier.groupedCardItem(index, items.size)) {
                 FeatureRow(
                     item = item,
-                    checked = switchStates[item.name] ?: false,
-                    groupPaused = (item as? SwitchFeature)?.underArticleAdMaster == true && !masterEnabled,
-                    onCheckedChange = { switchStates[item.name] = it },
+                    checked = switchStates[item] ?: (item as? SwitchFeature)?.configuredEnabled ?: false,
+                    groupPaused = !masterEnabled && item is SwitchFeature && !(item is ClickableFeature && item.noSwitchWidget),
+                    allowPausedClick = true,
+                    onCheckedChange = { switchStates[item] = it },
                 )
                 item.Ui()
             }
         }
-
         item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
 }
-

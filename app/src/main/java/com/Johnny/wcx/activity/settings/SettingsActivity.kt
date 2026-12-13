@@ -238,12 +238,15 @@ private fun SettingsRoot(onFinish: () -> Unit) {
                     )
                 }
             } else {
-                CategoryDetailScreen(
-                    categoryName = screen.name,
-                    focusedFeature = screen.feature,
-                    onBack = pop,
-                    onOpenSecretFriendDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
-                )
+                CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
+                    CategoryDetailScreen(
+                        categoryName = screen.name,
+                        focusedFeature = screen.feature,
+                        active = stack.lastOrNull() == screen,
+                        onBack = pop,
+                        onOpenSecretFriendDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
+                    )
+                }
             }
 
             is SettingsNavTarget.SecretFriendGroup -> {

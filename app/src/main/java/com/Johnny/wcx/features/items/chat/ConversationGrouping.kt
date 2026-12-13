@@ -403,7 +403,9 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                 confirmButton = {
                     Button(onClick = {
                         val wasEnabled = isEnabled
-                        isEnabled = masterEnabled
+                        if (wasEnabled != masterEnabled || configuredEnabled != masterEnabled) {
+                            applyToggle(masterEnabled)
+                        }
                         // When disabling the master switch, reload the conversation list so the
                         // tab bar and filter are removed in real-time without requiring a restart.
                         if (wasEnabled && !masterEnabled) {
