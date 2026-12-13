@@ -1,9 +1,19 @@
 package com.Johnny.wcx.activity.settings
 
 import android.os.Bundle
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.platform.LocalView
+import com.Johnny.wcx.ui.content.FloatingBottomBar
+import com.Johnny.wcx.ui.content.FloatingBottomBarDefaults
+import com.Johnny.wcx.ui.content.FloatingBottomBarItem
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.imePadding
@@ -158,7 +168,7 @@ internal val FEATURE_GROUPS = listOf(
 )
 
 // ---------------------------------------------------------------------------
-//  Root: five-tab pager + docked bottom bar, with category drill-down
+//  Root: shared five-tab pager with an optional single-page dashboard
 // ---------------------------------------------------------------------------
 
 /** Navigation targets for the Settings activity's stack. */
@@ -204,20 +214,27 @@ private fun SettingsRoot(onFinish: () -> Unit) {
         }
     }
 
+    val mainActive = stack.lastOrNull() == SettingsNavTarget.Main
+    // The pager remains composed behind secondary pages. Reread settings on return;
+    // changing layout starts at its own home rather than stranding the user in Settings.
+    val layout = remember(mainActive) { DashboardLayout.read() }
     MiuixStackNavigator(stack = stack, onExitRoot = onFinish) { screen, push, pop ->
         when (screen) {
-            SettingsNavTarget.Main -> MainPagerScreen(
-                active = stack.lastOrNull() == SettingsNavTarget.Main,
-                onOpenCategory = { push(SettingsNavTarget.Category(it)) },
-                onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
-                onOpenSection = { push(SettingsNavTarget.Section(it)) },
-                onOpenEnabledFeatures = { push(SettingsNavTarget.EnabledFeatures) },
-                onOpenScriptMarket = { push(SettingsNavTarget.ScriptMarket) },
-                onOpenScriptManager = { push(SettingsNavTarget.ScriptManager) },
-                onOpenScriptDiagnostics = { push(SettingsNavTarget.ScriptDiagnostics) },
-                onOpenScriptFaq = { push(SettingsNavTarget.ScriptFaq) },
-                onOpenModuleHealth = { push(SettingsNavTarget.ModuleHealth) },
-            )
+            SettingsNavTarget.Main -> key(layout.singlePage) {
+                MainPagerScreen(
+                    active = mainActive,
+                    layout = layout,
+                    onOpenCategory = { push(SettingsNavTarget.Category(it)) },
+                    onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
+                    onOpenSection = { push(SettingsNavTarget.Section(it)) },
+                    onOpenEnabledFeatures = { push(SettingsNavTarget.EnabledFeatures) },
+                    onOpenScriptMarket = { push(SettingsNavTarget.ScriptMarket) },
+                    onOpenScriptManager = { push(SettingsNavTarget.ScriptManager) },
+                    onOpenScriptDiagnostics = { push(SettingsNavTarget.ScriptDiagnostics) },
+                    onOpenScriptFaq = { push(SettingsNavTarget.ScriptFaq) },
+                    onOpenModuleHealth = { push(SettingsNavTarget.ModuleHealth) },
+                )
+            }
 
             is SettingsNavTarget.Section -> SettingsDetailScreen(
                 section = screen.section,
@@ -288,6 +305,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 @Composable
 private fun MainPagerScreen(
     active: Boolean,
+    layout: DashboardLayout,
     onOpenCategory: (String) -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenFeature: (String, String) -> Unit,
@@ -317,53 +335,138 @@ private fun MainPagerScreen(
         }
     }
 
-    CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
-        Column(
+    val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
+    val backdrop = rememberLayerBackdrop()
+    // Android 12 adds hardware blur; the existing lens/highlight gate shaders on API 33.
+    val glass = !layout.singlePage && layout.glass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        LocalView.current.isHardwareAccelerated
+    val barSpace = when {
+        layout.singlePage -> 0.dp
+        layout.floating -> 76.dp
+        else -> 66.dp
+    }
+    val select: (Int) -> Unit = { index ->
+        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+        scope.launch { pagerState.animateScrollToPage(index) }
+    }
+    val home: () -> Unit = {
+        focusSearch = false
+        query.clearText()
+        scope.launch { pagerState.scrollToPage(0) }
+    }
+    BackHandler(enabled = layout.singlePage && active && pagerState.settledPage != 0, onBack = home)
+    CompositionLocalProvider(
+        LocalDashboardCustomColors provides ThemeSettings.customColor,
+        LocalDashboardBarSpace provides barSpace,
+    ) {
+        Box(
             Modifier.fillMaxSize().background(Dashboard.canvas)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding(),
         ) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                userScrollEnabled = !layout.singlePage,
+                modifier = Modifier.fillMaxSize().then(if (glass) Modifier.layerBackdrop(backdrop) else Modifier),
                 key = { it },
             ) { page ->
-                when (page) {
-                    0 -> HomePager(
-                        onOpenFeatures = search,
-                        onOpenFeature = onOpenFeature,
-                        onOpenSection = onOpenSection,
-                        onOpenEnabledFeatures = onOpenEnabledFeatures,
-                        onOpenModuleHealth = onOpenModuleHealth,
-                        stats = stats,
-                        onFeaturesChanged = { enabledRevision++ },
-                    )
-                    1 -> FeaturesPager(
-                        onOpenCategory = onOpenCategory,
-                        onOpenFeature = onOpenFeature,
-                        listState = featureList,
-                        queryState = query,
-                        focusSearch = focusSearch,
-                        onFocused = { focusSearch = false },
-                        visible = active && pagerState.settledPage == 1,
-                        stats = stats,
-                        onFeaturesChanged = { enabledRevision++ },
-                    )
-                    2 -> ScriptsPager(
-                        onOpenMarket = onOpenScriptMarket,
-                        onOpenManager = onOpenScriptManager,
-                        onOpenDiagnostics = onOpenScriptDiagnostics,
-                        onOpenFaq = onOpenScriptFaq,
-                        onOpenCategory = onOpenCategory,
-                        onSearch = search,
-                    )
-                    3 -> LogsPager(visible = active && pagerState.settledPage == 3)
-                    else -> SettingsPager(onOpenSection, onOpenModuleHealth, search)
+                CompositionLocalProvider(LocalDashboardBack provides if (layout.singlePage && page != 0) home else null) {
+                    when (page) {
+                        0 -> if (layout.singlePage) {
+                            SinglePageHome(
+                                stats = stats,
+                                onSearch = search,
+                                onOpenCategory = onOpenCategory,
+                                onOpenSection = onOpenSection,
+                                onOpenEnabledFeatures = onOpenEnabledFeatures,
+                                onOpenModuleHealth = onOpenModuleHealth,
+                                onOpenTab = { index -> scope.launch { pagerState.scrollToPage(index) } },
+                            )
+                        } else HomePager(
+                            onOpenFeatures = search,
+                            onOpenFeature = onOpenFeature,
+                            onOpenSection = onOpenSection,
+                            onOpenEnabledFeatures = onOpenEnabledFeatures,
+                            onOpenModuleHealth = onOpenModuleHealth,
+                            stats = stats,
+                            onFeaturesChanged = { enabledRevision++ },
+                        )
+                        1 -> FeaturesPager(
+                            onOpenCategory = onOpenCategory,
+                            onOpenFeature = onOpenFeature,
+                            listState = featureList,
+                            queryState = query,
+                            focusSearch = focusSearch,
+                            onFocused = { focusSearch = false },
+                            visible = active && pagerState.settledPage == 1,
+                            stats = stats,
+                            onFeaturesChanged = { enabledRevision++ },
+                        )
+                        2 -> ScriptsPager(
+                            onOpenMarket = onOpenScriptMarket,
+                            onOpenManager = onOpenScriptManager,
+                            onOpenDiagnostics = onOpenScriptDiagnostics,
+                            onOpenFaq = onOpenScriptFaq,
+                            onOpenCategory = onOpenCategory,
+                            onSearch = search,
+                        )
+                        // The log viewer has a fixed action row outside its lazy list.
+                        3 -> Box(Modifier.fillMaxSize().padding(bottom = barSpace)) {
+                            LogsPager(visible = active && pagerState.settledPage == 3)
+                        }
+                        else -> SettingsPager(onOpenSection, onOpenModuleHealth, search)
+                    }
                 }
             }
-            DashboardNav(TAB_ITEMS, pagerState.targetPage) { index ->
-                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                scope.launch { pagerState.animateScrollToPage(index) }
+            if (layout.singlePage) return@Box
+            if (layout.floating) {
+                FloatingBottomBar(
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                        .widthIn(max = 480.dp).fillMaxWidth().selectableGroup(),
+                    selectedIndex = { pagerState.targetPage },
+                    progress = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
+                    isTracking = { isDragged },
+                    onSelected = select,
+                    backdrop = backdrop,
+                    tabsCount = TAB_ITEMS.size,
+                    isBlurEnabled = glass,
+                    colors = FloatingBottomBarDefaults.colors(
+                        containerColor = Dashboard.card,
+                        indicatorColor = Dashboard.active,
+                        contentColor = Dashboard.muted,
+                        activeContentColor = Dashboard.active,
+                    ),
+                ) {
+                    TAB_ITEMS.forEachIndexed { index, (label, icon) ->
+                        val current = pagerState.targetPage == index
+                        FloatingBottomBarItem(
+                            modifier = Modifier.semantics { selected = current },
+                            onClick = { select(index) },
+                        ) {
+                            androidx.compose.material3.Icon(icon, null, Modifier.size(21.dp))
+                            DashboardText(label, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1,
+                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            } else {
+                val bar = Modifier.align(Alignment.BottomCenter)
+                val tint = Dashboard.card.copy(alpha = .7f)
+                DashboardNav(
+                    tabs = TAB_ITEMS,
+                    selected = pagerState.targetPage,
+                    modifier = if (glass) bar.drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { RectangleShape },
+                        effects = {
+                            vibrancy()
+                            blur(12.dp.toPx(), 12.dp.toPx())
+                        },
+                        onDrawSurface = { drawRect(tint) },
+                    ) else bar.background(Dashboard.card),
+                    onSelect = select,
+                )
             }
         }
     }

@@ -121,7 +121,7 @@ private fun safeIsHost(): Boolean {
  * - 微信进程内：直接从 HostInfo 读取当前宿主版本
  * 返回 null 表示未检测到微信。
  */
-private fun safeGetWeChatVersionInfo(context: Context): String? {
+internal fun safeGetWeChatVersionInfo(context: Context): String? {
     // 微信进程内：直接从 HostInfo 读取
     if (safeIsHost()) {
         return runCatching {

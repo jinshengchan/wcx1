@@ -39,6 +39,10 @@ import androidx.compose.ui.unit.sp
 // The standalone app doesn't have access to the host's theme preferences.
 internal val LocalDashboardCustomColors = staticCompositionLocalOf { false }
 
+// Only the five root pages use these. Detail routes do not inherit the pager inset or back action.
+internal val LocalDashboardBarSpace = staticCompositionLocalOf { 0.dp }
+internal val LocalDashboardBack = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 internal object Dashboard {
     val dark @Composable get() = MaterialTheme.colorScheme.surface.luminance() < .5f
     val themed @Composable get() = dark || LocalDashboardCustomColors.current
@@ -78,7 +82,7 @@ internal fun DashboardPage(
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             state = state,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp + LocalDashboardBarSpace.current),
             content = content,
         )
     }
@@ -88,7 +92,7 @@ internal fun DashboardPage(
 internal fun DashboardHeader(
     title: String,
     brand: Boolean = false,
-    onBack: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = LocalDashboardBack.current,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -281,9 +285,10 @@ internal fun DashboardSegments(labels: List<String>, selected: Int, onSelect: (I
 internal fun DashboardNav(
     tabs: List<Pair<String, ImageVector>>,
     selected: Int,
+    modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().background(Dashboard.card).navigationBarsPadding()) {
+    Column(modifier.fillMaxWidth()) {
         DashboardDivider(0.dp)
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).selectableGroup()) {
             tabs.forEachIndexed { index, (label, icon) ->

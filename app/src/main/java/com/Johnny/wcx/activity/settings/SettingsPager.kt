@@ -151,7 +151,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 // ---------------------------------------------------------------------------
 
 internal enum class SettingsSection(val title: String) {
-    DEVICE("设备与环境"), APPEARANCE("模块外观"), BACKUP("配置备份与恢复"),
+    DEVICE("设备与环境"), APPEARANCE("外观与布局"), BACKUP("配置备份与恢复"),
     ADVANCED("兼容与调试"), ABOUT("关于 WCX1"),
 }
 
@@ -168,7 +168,7 @@ internal fun SettingsPager(
         item {
             DashboardSection("外观")
             DashboardCard {
-                DashboardRow("模块外观", WcxIcons.SunMoon, Tile.Purple, summary = "WCX1 的配色与深浅模式") {
+                DashboardRow("外观与布局", WcxIcons.SunMoon, Tile.Purple, summary = "单页模式、底栏样式与配色") {
                     onOpenSection(SettingsSection.APPEARANCE)
                 }
                 DashboardRow("微信主题工坊", WcxIcons.Palette, Tile.Orange, summary = "四页背景、文字、图标与气泡", divider = true) {
@@ -231,8 +231,15 @@ internal fun SettingsDetailScreen(
     }) {
         when (section) {
             SettingsSection.DEVICE -> Unit
-            SettingsSection.APPEARANCE -> item {
-                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) { ThemeSection() }
+            SettingsSection.APPEARANCE -> {
+                item {
+                    MiuixSmallTitle(text = "页面布局", modifier = Modifier.padding(top = 12.dp))
+                    Card(Modifier.fillMaxWidth()) { DashboardLayoutSettings() }
+                }
+                item {
+                    MiuixSmallTitle(text = "模块外观", modifier = Modifier.padding(top = 12.dp))
+                    Card(Modifier.fillMaxWidth()) { ThemeSection() }
+                }
             }
             SettingsSection.ADVANCED -> {
                 // 调试
@@ -487,6 +494,55 @@ private fun <T> EnumDropdown(
         enabled = enabled,
         startAction = icon?.let { { PrefIcon(it) } },
         onSelectedIndexChange = { onSelected(entries[it]) },
+    )
+}
+
+// WCX1 preferences only. Never reuse the separate WeChat launcher hook keys.
+internal data class DashboardLayout(val singlePage: Boolean, val floating: Boolean, val glass: Boolean) {
+    companion object {
+        const val SINGLE = "wcx1_dashboard_single_page"
+        const val FLOATING = "wcx1_dashboard_floating"
+        const val GLASS = "wcx1_dashboard_glass"
+
+        fun read() = DashboardLayout(
+            WePrefs.getBoolOrDef(SINGLE, false),
+            WePrefs.getBoolOrDef(FLOATING, true),
+            WePrefs.getBoolOrDef(GLASS, true),
+        )
+    }
+}
+
+@Composable
+private fun DashboardLayoutSettings() {
+    var layout by remember { mutableStateOf(DashboardLayout.read()) }
+    SwitchPreference(
+        title = "单页模式",
+        summary = if (layout.singlePage) "底栏已隐藏，关闭后恢复之前的样式" else "把所有分类和快捷入口集中在主页",
+        checked = layout.singlePage,
+        onCheckedChange = {
+            WePrefs.putBool(DashboardLayout.SINGLE, it)
+            layout = layout.copy(singlePage = it)
+        },
+    )
+    SwitchPreference(
+        title = "悬浮底栏",
+        summary = "关闭后底栏贴边显示",
+        checked = layout.floating,
+        enabled = !layout.singlePage,
+        onCheckedChange = {
+            WePrefs.putBool(DashboardLayout.FLOATING, it)
+            layout = layout.copy(floating = it)
+        },
+    )
+    SwitchPreference(
+        title = "液态玻璃",
+        summary = "让底栏透出背景，不支持时使用实色",
+        checked = layout.glass,
+        enabled = !layout.singlePage,
+        onCheckedChange = {
+            WePrefs.putBool(DashboardLayout.GLASS, it)
+            layout = layout.copy(glass = it)
+        },
     )
 }
 

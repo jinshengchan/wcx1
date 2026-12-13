@@ -4,36 +4,17 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.LocalDashboardCustomColors
+import com.Johnny.wcx.ui.utils.theme.ThemeSettings
 import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.core.FeaturesProvider
@@ -56,602 +37,121 @@ import h.Hchat.hooks.items.script.ScriptPluginRuntime
 import h.Hchat.hooks.items.script.ScriptPluginSettings
 import h.Hchat.hooks.items.script.market.PluginMarketSettings
 import h.Hchat.preferences.HchatStorage
-import h.Hchat.ui.miuix.ActionRow
-import h.Hchat.ui.miuix.InsetDivider
-import h.Hchat.ui.miuix.PageScaffold
-import h.Hchat.ui.miuix.SettingsCard
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 模块自检（最外层 / 全量）：把整个模块的公共依赖逐项扫描出来；「一键修复」= 体检 → 修复 → 复检 → 前后对比。
- *
- * 覆盖：各功能分类启用概况 / 微信公共 API 层（含完整性自检）/ 脚本运行时全链路 /
- * Hook 安装任务逐项 / 关键类锚点 / 密友功能状态。
- *
- * 每一项都可点开：弹出「状态 + 含义 + 恢复建议」，可修复的项还带一个**动作按钮**
- * （如待重试的 Hook 任务可直接「重试安装」、未解析的微信 API 可「一键修复」）。
- */
+/** 进入即检测；修复只能由详情动作或完整报告中的二次确认触发。 */
 @Composable
 fun ModuleHealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val scrollBehavior = MiuixScrollBehavior()
-
-    var items by remember { mutableStateOf(listOf<HealthItem>()) }
+    var items by remember { mutableStateOf<List<HealthItem>?>(null) }
     var lastScan by remember { mutableStateOf("尚未检测") }
     var scanDurationMs by remember { mutableStateOf(0L) }
-    var running by remember { mutableStateOf(false) }
-    var runTitle by remember { mutableStateOf("") }
-    var runProgress by remember { mutableFloatStateOf(0f) }
-    var runSubtitle by remember { mutableStateOf("") }
-    var runLog by remember { mutableStateOf(listOf<Pair<String, Boolean>>()) }
+    var progress by remember { mutableStateOf<HealthProgress?>(null) }
 
-    fun launchRun(
-        title: String,
-        stepsProvider: () -> List<HealthStep>,
-        showOverlay: Boolean,
-        reportTitle: String?,
-        replaceItems: Boolean,
-        afterRun: (() -> Unit)? = null,
-    ) {
-        if (running) return
-        if (showOverlay) {
-            running = true
-            runTitle = title
-            runProgress = 0f
-            runSubtitle = "准备中…"
-            runLog = emptyList()
+    suspend fun collect(title: String, steps: List<HealthStep>): List<HealthItem> {
+        val collected = mutableListOf<HealthItem>()
+        SelfCheckLog.start(title, steps.size)
+        steps.forEachIndexed { index, step ->
+            progress = HealthProgress(title, step.title, index.toFloat() / steps.size)
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { step.run() }.getOrElse { error ->
+                    listOf(HealthItem(step.title, step.title, "异常", false, "执行「${step.title}」时抛出异常：\n$error"))
+                }
+            }
+            collected += outcome
+            outcome.forEach { item -> SelfCheckLog.step(item.ok, item.label, item.value) }
         }
+        SelfCheckLog.end(title, collected.count { it.ok }, collected.size)
+        return collected
+    }
+
+    // Claim the run synchronously. A second tap cannot start an overlapping repair or scan.
+    fun scan(repair: Boolean = false, item: HealthItem? = null) {
+        if (progress != null) return
+        progress = HealthProgress("正在检测", "准备中…")
         scope.launch {
-            val startedAt = System.currentTimeMillis()
-            val steps = runCatching { stepsProvider() }.getOrElse { emptyList() }
-            val verbose = showOverlay || reportTitle != null
-            if (verbose) SelfCheckLog.start(title, steps.size)
-            val collected = mutableListOf<HealthItem>()
-            steps.forEachIndexed { index, step ->
-                if (showOverlay) runSubtitle = "正在执行：${step.title}"
-                val outcome = withContext(Dispatchers.IO) {
-                    runCatching { step.run() }.getOrElse { error ->
-                        listOf(
-                            HealthItem(
-                                label = step.title,
-                                section = step.title,
-                                value = "异常",
-                                ok = false,
-                                detail = "执行「${step.title}」时抛出异常：\n" + error.toString(),
-                            )
-                        )
+            try {
+                item?.action?.let { action ->
+                    progress = HealthProgress("正在处理", item.label)
+                    val message = withContext(Dispatchers.IO) {
+                        runCatching { action() }.getOrElse { "执行失败：" + (it.message ?: it.javaClass.simpleName) }
                     }
+                    showToast(message)
                 }
-                collected += outcome
-                if (verbose) {
-                    outcome.forEach { item -> SelfCheckLog.step(item.ok, item.label, item.value) }
-                }
-                if (showOverlay) {
-                    runLog = runLog + (step.title to outcome.all { it.ok })
-                    runProgress = (index + 1).toFloat() / steps.size.toFloat().coerceAtLeast(1f)
-                    delay(120)
-                }
+                val repairLog = if (repair) collect("一键修复", moduleRepairSteps(context)) else null
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                val snapshot = collect("模块自检", moduleHealthSteps(context))
+                items = snapshot
+                scanDurationMs = android.os.SystemClock.elapsedRealtime() - startedAt
+                lastScan = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                if (repairLog != null) showReportDialog(context, "一键修复结果", repairLog, snapshot)
+            } finally {
+                progress = null
             }
-            if (replaceItems) items = collected
-            SelfCheckLog.end(title, collected.count { it.ok }, collected.size)
-            running = false
-            lastScan = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            if (replaceItems) scanDurationMs = System.currentTimeMillis() - startedAt
-            if (reportTitle != null) showReportDialog(context, reportTitle, collected)
-            // 运行结束（running 已置 false）后再执行收尾动作，如「修复后重新自检刷新列表」。
-            afterRun?.invoke()
         }
     }
 
-    fun rescan() = launchRun("模块自检", { moduleHealthSteps(context) }, showOverlay = true, reportTitle = null, replaceItems = true)
-
-    LaunchedEffect(Unit) { rescan() }
-
-    fun showFilteredList(title: String, list: List<HealthItem>) {
-        if (list.isEmpty()) {
-            showToast("没有符合条件的项")
-            return
-        }
-        val text = buildString {
-            append("共 ").append(list.size).append(" 项：\n\n")
-            list.forEach { append(if (it.ok) "✅ " else "❌ ").append(it.label)
-                .append("\t").append(it.value).append("\n") }
-        }
-        AlertDialog.Builder(context)
-            .setTitle(title)
-            .setMessage(text)
-            .setNeutralButton("复制") { _, _ ->
-                runCatching {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cb?.setPrimaryClip(ClipData.newPlainText(title, text))
-                }
-                showToast("已复制")
-            }
-            .setNegativeButton("关闭", null)
-            .show()
+    LaunchedEffect(Unit) { scan() }
+    val wechatVersion = remember(items) {
+        runCatching { WeChatApis.version()?.current()?.displayVersion() }.getOrNull() ?: "未识别"
     }
-
-    fun openDetail(item: HealthItem) {
-        val detailText = "状态：" + item.value + "\n\n" + item.detail
-        val builder = AlertDialog.Builder(context)
-            .setTitle(item.label)
-            .setMessage(detailText)
-            .setNeutralButton("复制") { _, _ ->
-                runCatching {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cb?.setPrimaryClip(ClipData.newPlainText(item.label, item.label + "\n" + detailText))
-                }
-                showToast("已复制")
-            }
-            .setNegativeButton("关闭", null)
-        val act = item.action
-        if (act != null) {
-            builder.setPositiveButton(item.actionLabel ?: "执行") { _, _ ->
-                scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching { act() }.getOrElse { "执行失败：" + (it.message ?: it.javaClass.simpleName) }
-                    }
-                    showToast(msg)
-                    rescan()
-                }
-            }
-        }
-        builder.show()
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        PageScaffold(
-            title = "模块自检",
-            largeTitle = "模块自检",
-            scrollBehavior = scrollBehavior,
+    CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
+        ModuleHealthDashboard(
+            results = items,
+            progress = progress,
+            moduleVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            wechatVersion = wechatVersion,
+            lastScan = lastScan,
+            durationMs = scanDurationMs,
             onBack = onBack,
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + 8.dp,
-                    bottom = padding.calculateBottomPadding() + 84.dp,
-                ),
-            ) {
-                item {
-                    Text(
-                        text = "最后检测：$lastScan　·　点击任意一项可看详情，可修复的项会带动作按钮",
-                        fontSize = 12.sp,
-                        color = BasicComponentDefaults.summaryColor().color,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-
-                item {
-                    OverviewHealthCard(
-                        total = items.size,
-                        pass = items.count { it.ok },
-                        fail = items.count { !it.ok && !it.inactive },
-                        off = items.count { !it.ok && it.inactive },
-                        moduleVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        wechatVersion = runCatching {
-                            WeChatApis.version()?.current()?.displayVersion() ?: "未识别"
-                        }.getOrDefault("未识别"),
-                        internalVersion = "${BuildConfig.VERSION_CODE}",
-                        lastScan = lastScan,
-                        scanDurationMs = scanDurationMs,
-                        onShowList = { kind ->
-                            when (kind) {
-                                "pass" -> showFilteredList("通过项", items.filter { it.ok })
-                                "fail" -> showFilteredList("异常项", items.filter { !it.ok && !it.inactive })
-                                "off" -> showFilteredList("未启用项", items.filter { !it.ok && it.inactive })
-                                else -> showFilteredList("全部检测项", items)
-                            }
-                        },
-                        onRescan = { rescan() },
-                        onRepair = {
-                            launchRun(
-                                "一键修复",
-                                { moduleRepairSteps(context) },
-                                showOverlay = true,
-                                reportTitle = "一键修复结果",
-                                replaceItems = false,
-                                afterRun = { rescan() },
-                            )
-                        },
-                    )
-                }
-
-                val grouped = items.groupBy { it.section }
-                grouped.forEach { (section, list) ->
-                    item { SmallTitle(modifier = Modifier.padding(top = 6.dp), text = section) }
-                    item {
-                        SettingsCard {
-                            list.forEachIndexed { index, item ->
-                                if (index > 0) InsetDivider()
-                                HealthRow(item) { openDetail(item) }
-                            }
-                        }
-                    }
-                }
-
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "一键修复") }
-                item {
-                    SettingsCard {
-                        ActionRow("一键修复", "修复前体检 → 补目录 / 开总开关 / 重建引导 / 推进阶段 / 重排 Hook / 重载插件 / 密友对账 → 复检 → 给出前后对比") {
-                            launchRun("一键修复", { moduleRepairSteps(context) }, showOverlay = true, reportTitle = "一键修复结果", replaceItems = false, afterRun = { rescan() })
-                        }
-                        InsetDivider()
-                        ActionRow("刷新检测结果", "重新逐项扫描并刷新上面的列表（不改动任何配置）") {
-                            rescan()
-                            showToast("已重新检测")
-                        }
-                        InsetDivider()
-                        ActionRow("复制检测结果", "复制到剪贴板，便于反馈") {
-                            val text = if (items.isEmpty()) "（尚无检测结果）"
-                            else items.joinToString("\n") { "${it.label}：${it.value}" }
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("WCX 模块自检", text))
-                            showToast("检测结果已复制")
-                        }
-                    }
-                }
-
-                item {
-                    Text(
-                        text = "定位过程与失败原因已写入运行日志（日志 → 运行日志），反馈问题时导出该日志发给开发者即可。",
-                        fontSize = 12.sp,
-                        color = BasicComponentDefaults.summaryColor().color,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
-                }
-                item {
-                    Text(
-                        text = "说明：本页是「全量自检」——覆盖微信公共 API、脚本运行时、Hook 安装任务、关键类锚点、密友状态与各分类启用情况。" +
-                            "标红或标 ❌ 的项通常就是对应功能失效的原因；点开可看含义、恢复建议与可直接执行的动作。",
-                        fontSize = 12.sp,
-                        color = BasicComponentDefaults.summaryColor().color,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-
-        if (running) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Color(0xCC000000)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(modifier = Modifier.fillMaxWidth(0.88f).padding(16.dp)) {
-                    SettingsCard {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text(
-                                text = runTitle,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(runProgress.coerceIn(0f, 1f))
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFF2E7DFF)),
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "${(runProgress * 100).toInt()}%  $runSubtitle",
-                                fontSize = 12.sp,
-                                color = BasicComponentDefaults.summaryColor().color,
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            runLog.takeLast(6).forEach { entry ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(text = if (entry.second) "✅ " else "❌ ", fontSize = 12.sp)
-                                    Text(
-                                        text = entry.first,
-                                        fontSize = 12.sp,
-                                        color = if (entry.second) BasicComponentDefaults.summaryColor().color else Color(0xFFD93025),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            onRescan = { scan() },
+            onRepair = { scan(repair = true) },
+            onAction = { scan(item = it) },
+            onCopy = { title, body -> copyHealthText(context, title, body) },
+        )
     }
 }
 
-// ---------------------------------------------------------------------------
-/**
- * 模块自检顶部"DEX 适配"风格总览卡片（自画）：
- *   大标题 + 状态主标题 + 元信息三行 + 蓝色分隔线 + 4 格统计 + 提示语 + 主/次按钮。
- *   数据来源是当前 [items]，随自检/修复结果实时刷新；按总览模板风格化（参考截图）。
- */
-@Composable
-private fun OverviewHealthCard(
-    total: Int,
-    pass: Int,
-    fail: Int,
-    off: Int,
-    moduleVersion: String,
-    wechatVersion: String,
-    internalVersion: String,
-    lastScan: String,
-    scanDurationMs: Long = 0L,
-    onShowList: (String) -> Unit = {},
-    onRescan: () -> Unit,
-    onRepair: () -> Unit,
-) {
-    val accent = Color(0xFF2E7DFF) // DEX 适配风品牌蓝
-    val cardBg = MiuixTheme.colorScheme.surface
-    val chipBg = Color(0xFFF1F5F9)
-    val muted = Color(0xFF6B7280)
-    val title = Color(0xFF1F2937)
-    // 只有真故障才叫「异常」；单纯没开启的功能归入「未启用」，不影响整体判定。
-    val noFail = fail == 0 && total > 0
-    val statusTitle = when {
-        total == 0 -> "尚未检测"
-        fail > 0 -> "存在缺失项"
-        else -> "适配检查完成"
-    }
-    val statusColor = if (total == 0) muted else if (noFail) Color(0xFF1F2937) else Color(0xFFD93025)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(cardBg),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp)) {
-            // 顶部小标题
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "模块自检",
-                    fontSize = 14.sp,
-                    color = muted,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "DEX 适配",
-                    fontSize = 12.sp,
-                    color = accent,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            // 状态主标题
-            Text(
-                text = statusTitle,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = statusColor,
-            )
-            Spacer(Modifier.height(6.dp))
-            // 状态行
-            Text(
-                text = when {
-                    total == 0 -> "尚未扫描，点击下方按钮立即开始。"
-                    noFail -> "已检查 $total / $total 项，通过 $pass，无异常" +
-                        if (off > 0) "（另有 $off 项未启用）" else "。"
-                    else -> "已检查 $total / $total 项，通过 $pass，异常 $fail" +
-                        if (off > 0) "，未启用 $off。" else "。"
-                },
-                fontSize = 14.sp,
-                color = muted,
-            )
-            Spacer(Modifier.height(10.dp))
-            // 元信息 3 行
-            Text(text = "模块版本：$moduleVersion", fontSize = 13.sp, color = muted)
-            Text(text = "当前微信：$wechatVersion", fontSize = 13.sp, color = muted)
-            Text(text = "内部版本：$internalVersion", fontSize = 13.sp, color = muted)
-            // 蓝色分隔线
-            Spacer(Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(accent),
-            )
-            Spacer(Modifier.height(16.dp))
-            // 4 格统计网格
-            Row(modifier = Modifier.fillMaxWidth()) {
-                StatCell("耗时", formatDuration(scanDurationMs), chipBg, title, muted, Modifier.weight(1f).padding(end = 6.dp))
-                StatCell("通过", pass.toString(), chipBg, title, muted, Modifier.weight(1f).padding(horizontal = 3.dp), onClick = { onShowList("pass") })
-                StatCell("异常", fail.toString(), chipBg, title, muted, Modifier.weight(1f).padding(horizontal = 3.dp), onClick = { onShowList("fail") })
-                StatCell("未启用", off.toString(), chipBg, title, muted, Modifier.weight(1f).padding(start = 6.dp), onClick = { onShowList("off") })
-            }
-            Spacer(Modifier.height(12.dp))
-            // 提示语
-            Text(
-                text = "通过表示公共能力可用，不等于所有使用场景已验证。",
-                fontSize = 13.sp,
-                color = muted,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(16.dp))
-            // 主按钮：立即重新自检
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(accent)
-                    .clickable { onRescan() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "立即重新自检",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            // 次按钮：一键修复（描边式）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(cardBg)
-                    .clickable { onRepair() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "一键修复（重建引导链路）",
-                    fontSize = 13.sp,
-                    color = accent,
-                )
-            }
-        }
-    }
+private fun copyHealthText(context: Context, title: String, body: String) {
+    val copied = runCatching {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(title, body))
+    }.isSuccess
+    showToast(if (copied) "已复制" else "复制失败")
 }
 
-/** 把毫秒格式化为「1.2s」/「350ms」。 */
-private fun formatDuration(ms: Long): String = when {
-    ms <= 0L -> "—"
-    ms < 1000L -> "${ms}ms"
-    else -> String.format(Locale.getDefault(), "%.1fs", ms / 1000.0)
-}
-
-/** 4 格统计网格中每个格子的内部渲染。 */
-@Composable
-private fun StatCell(
-    label: String,
-    value: String,
-    bg: Color,
-    valueColor: Color,
-    labelColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-) {
-    Box(
-        modifier = modifier
-            .height(64.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = valueColor)
-            Spacer(Modifier.height(2.dp))
-            Text(text = label, fontSize = 13.sp, color = labelColor)
-        }
-    }
-}
-
-//  数据模型
-// ---------------------------------------------------------------------------
-
-/** 一个检测项。[section] 用于分组；[detail] 点开后的含义 + 建议；[action] 非空时详情弹窗带动作按钮。 */
-private data class HealthItem(
-    val label: String,
-    val section: String,
-    val value: String,
-    val ok: Boolean,
-    val detail: String,
-    val actionLabel: String? = null,
-    val action: (() -> String)? = null,
-    /**
-     * 该功能只是「未启用」，并非故障：不计入异常统计，界面也不标红。
-     * 例如密友总开关关闭、插件总开关关闭、一个插件都没启用。
-     */
-    val inactive: Boolean = false,
-)
-
-/** 一个检测/修复步骤：产出一批 [HealthItem]。 */
 private class HealthStep(val title: String, val run: () -> List<HealthItem>)
-
-@Composable
-private fun HealthRow(item: HealthItem, onOpenDetail: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenDetail() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            text = item.label,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = BasicComponentDefaults.titleColor().color,
-            modifier = Modifier.fillMaxWidth(0.46f),
-        )
-        Text(
-            text = item.value,
-            fontSize = 12.sp,
-            color = when {
-                item.ok -> BasicComponentDefaults.summaryColor().color
-                item.inactive -> Color(0xFFB26A00)
-                else -> Color(0xFFD93025)
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
 
 /** 报告上限：避免出现「一万字」粘贴不完的情况。 */
 private const val MAX_REPORT_CHARS = 3000
 
-private fun showReportDialog(context: Context, title: String, items: List<HealthItem>) {
-    val okCount = items.count { it.ok }
-    val failItems = items.filter { !it.ok && !it.inactive }
-    val offItems = items.filter { !it.ok && it.inactive }
-    val sb = StringBuilder()
-    sb.append("共 ").append(items.size).append(" 项：通过 ").append(okCount)
-        .append("，异常 ").append(failItems.size).append("，未启用 ").append(offItems.size).append("。\n\n")
-    if (failItems.isNotEmpty()) {
-        sb.append("【异常】需要处理\n")
-        failItems.forEach { item ->
-            sb.append("❌ ").append(item.label).append('：').append(item.value).append('\n')
+private fun showReportDialog(context: Context, title: String, items: List<HealthItem>, snapshot: List<HealthItem>) {
+    val failures = snapshot.filter { it.status == HealthStatus.Fail }
+    val body = buildString {
+        val before = items.firstOrNull { it.section == "修复前体检" }
+        if (before != null) appendLine("修复前：${before.detail}")
+        when {
+            snapshot.isEmpty() -> appendLine("未取得复检结果，请重新检测。")
+            else -> appendLine("复检：共 ${snapshot.size} 项检测，异常 ${failures.size} 项")
         }
-        sb.append('\n')
-    }
-    if (offItems.isNotEmpty()) {
-        sb.append("【未启用】不是故障\n")
-        offItems.forEach { item ->
-            sb.append("○ ").append(item.label).append('：').append(item.value).append('\n')
+        failures.forEach { appendLine("· ${it.label}：${it.value}") }
+        val stepIssues = items.filter { !it.ok && it.section !in listOf("修复后复检", "前后对比") }
+        if (stepIssues.isNotEmpty()) {
+            appendLine("\n未完成的修复步骤")
+            stepIssues.forEach { appendLine("· ${it.label}：${it.value}") }
         }
-        sb.append('\n')
-    }
-    if (failItems.isEmpty() && offItems.isEmpty()) {
-        sb.append("全部通过。\n")
-    }
-    var body = sb.toString()
-    if (body.length > MAX_REPORT_CHARS) {
-        body = body.take(MAX_REPORT_CHARS) + "\n…（报告过长已截断，可在列表里逐项查看）"
-    }
+    }.let { if (it.length <= MAX_REPORT_CHARS) it else it.take(MAX_REPORT_CHARS) + "\n…请在完整报告中查看" }
     runCatching {
         AlertDialog.Builder(context)
             .setTitle(title)
             .setMessage(body)
-            .setNeutralButton("复制") { _, _ ->
-                runCatching {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cb?.setPrimaryClip(ClipData.newPlainText(title, body))
-                }
-                showToast("已复制")
-            }
+            .setNeutralButton("复制") { _, _ -> copyHealthText(context, title, body) }
             .setPositiveButton("知道了", null)
             .show()
     }
