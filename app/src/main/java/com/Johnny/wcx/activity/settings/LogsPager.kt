@@ -14,12 +14,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import top.yukonga.miuix.kmp.window.WindowDialog
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +73,7 @@ import com.Johnny.wcx.utils.crash.CrashLogsManager
 import com.Johnny.wcx.utils.formatBytesSize
 import com.Johnny.wcx.utils.formatEpoch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.DropdownEntry
@@ -308,7 +312,7 @@ private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to L
 // ---------------------------------------------------------------------------
 
 @Composable
-fun LogsPager() {
+fun LogsPager(visible: Boolean = true) {
     val context = LocalComponentActivity.current
     val scope = rememberCoroutineScope()
 
@@ -321,6 +325,7 @@ fun LogsPager() {
     val nativeListState = rememberLazyListState()
     val listStates = listOf(runListState, crashListState, nativeListState)
     val listState = listStates[kind.ordinal]
+    val bottomJumpRequests = remember { LogKind.entries.map { mutableIntStateOf(0) } }
 
     // Bumping this key forces the visible tab to re-list its files and re-read the selection.
     var refreshKey by remember { mutableIntStateOf(0) }
@@ -377,12 +382,7 @@ fun LogsPager() {
                         DropdownItem(
                             text = "转到底部",
                             icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_bottom, null, m) },
-                            onClick = {
-                                scope.launch {
-                                    val end = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(end)
-                                }
-                            },
+                            onClick = { bottomJumpRequests[kind.ordinal].intValue++ },
                         ),
                         DropdownItem(
                             text = "保存文件",
@@ -436,14 +436,16 @@ fun LogsPager() {
         ) { k ->
             LogTabContent(
                 kind = k,
+                visible = visible && k == kind,
                 listState = listStates[k.ordinal],
+                bottomJumpRequest = bottomJumpRequests[k.ordinal].intValue,
                 refreshKey = refreshKey,
                 isRefreshing = isRefreshing,
                 onRefreshingChange = { if (k == kind) isRefreshing = it },
                 onRefreshRequested = { refreshKey++ },
                 onCurrentFileChange = { if (k == kind) currentFile = it },
-                onSave = save,
-                onShare = share,
+                onSave = { saveLogFile(context, it) },
+                onShare = { shareLogFile(context, it) },
             )
         }
     }
@@ -452,14 +454,16 @@ fun LogsPager() {
 @Composable
 private fun LogTabContent(
     kind: LogKind,
+    visible: Boolean,
     listState: LazyListState,
+    bottomJumpRequest: Int,
     refreshKey: Int,
     isRefreshing: Boolean,
     onRefreshingChange: (Boolean) -> Unit,
     onRefreshRequested: () -> Unit,
     onCurrentFileChange: (Path?) -> Unit,
-    onSave: () -> Unit,
-    onShare: () -> Unit,
+    onSave: (Path) -> Unit,
+    onShare: (Path) -> Unit,
 ) {
     // Files available for this tab, newest first.
     var files by remember(kind) { mutableStateOf<List<Path>>(emptyList()) }
@@ -468,6 +472,7 @@ private fun LogTabContent(
     var runGroups by remember(kind) { mutableStateOf<List<RunLogGroup>>(emptyList()) }
     var crashSections by remember(kind) { mutableStateOf<List<CrashSection>>(emptyList()) }
     var loading by remember(kind) { mutableStateOf(true) }
+    var loadedFile by remember(kind) { mutableStateOf<Path?>(null) }
     // Whether the file listing has completed at least once; keeps the spinner up on first open
     // until we actually know whether there are files (the selected file is null until then).
     var listed by remember(kind) { mutableStateOf(false) }
@@ -481,13 +486,19 @@ private fun LogTabContent(
     }
 
     val selectedFile = files.getOrNull(selectedIndex)
-    LaunchedEffect(selectedFile) { onCurrentFileChange(selectedFile) }
+    var showFull by rememberSaveable(kind) { mutableStateOf(false) }
+    var handledJump by remember(kind) { mutableIntStateOf(bottomJumpRequest) }
+    LaunchedEffect(selectedFile) {
+        showFull = false
+        onCurrentFileChange(selectedFile)
+    }
 
     // Read + parse the selected file off the main thread. refreshKey re-reads the same file;
     // `listed` gates the empty case so the spinner doesn't flash off before listing finishes.
     LaunchedEffect(selectedFile, refreshKey, listed) {
         loading = true
         if (selectedFile == null) {
+            loadedFile = null
             runGroups = emptyList(); crashSections = emptyList()
             // Only settle to "not loading" once listing is done and there is genuinely no file.
             if (listed) {
@@ -503,77 +514,189 @@ private fun LogTabContent(
             }
             LogKind.CRASH, LogKind.NATIVE -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
         }
+        loadedFile = selectedFile
         loading = false
         onRefreshingChange(false)
     }
 
+    val fileLoading = loading || (selectedFile != null && selectedFile != loadedFile)
+    val rowCount = when {
+        selectedFile == null || selectedFile != loadedFile -> 0
+        kind == LogKind.RUN -> runGroups.size
+        else -> crashSections.size
+    }
+    val total = remember(kind, runGroups, crashSections) {
+        if (kind == LogKind.RUN) runGroups.sumOf { maxOf(1, it.repeatTimes.size) }
+        else crashSections.size
+    }
     val pullState = rememberPullToRefreshState()
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
-    PullToRefresh(
-        isRefreshing = isRefreshing || loading,
-        onRefresh = { onRefreshingChange(true); onRefreshRequested() },
-        pullToRefreshState = pullState,
-        contentPadding = PaddingValues(0.dp),
-        topAppBarScrollBehavior = scrollBehavior,
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
-            overscrollEffect = null,
+    fun setFullMode(full: Boolean) {
+        handledJump = bottomJumpRequest
+        showFull = full
+        scope.launch { listState.scrollToItem(0) }
+    }
+
+    // “转到底部” operates on the whole chosen file, not just the short overview.
+    LaunchedEffect(visible, bottomJumpRequest, handledJump, fileLoading, selectedFile, rowCount) {
+        if (!visible || bottomJumpRequest == handledJump || fileLoading) return@LaunchedEffect
+        if (selectedFile != null && rowCount > 0) {
+            showFull = true
+            val last = rowCount + 1 // picker and summary occupy the first two slots
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > last }
+            listState.scrollToItem(last)
+        }
+        handledJump = bottomJumpRequest
+    }
+    BackHandler(enabled = visible && showFull) { setFullMode(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        PullToRefresh(
+            isRefreshing = isRefreshing || fileLoading,
+            onRefresh = { onRefreshingChange(true); onRefreshRequested() },
+            pullToRefreshState = pullState,
+            contentPadding = PaddingValues(0.dp),
+            topAppBarScrollBehavior = scrollBehavior,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            item(key = "picker") {
-                if (selectedFile != null) {
-                    FileSelector(files, selectedFile, refreshKey) {
-                        selectedIndex = it
-                        scope.launch { listState.scrollToItem(0) }
-                    }
-                }
-            }
-            if (files.isEmpty()) {
-                if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
-            } else when (kind) {
-                LogKind.RUN -> {
-                    if (runGroups.isEmpty() && !loading) item(key = "empty-run") { LogsEmpty("此日志文件为空") }
-                    items(runGroups.size, key = { "run-${selectedFile?.name}-$it" }) { i ->
-                        val group = runGroups[i]
-                        val entry = group.entry
-                        val (level, tile) = when (entry.level) {
-                            'E', 'A', 'F' -> "错误" to Tile.Red
-                            'W' -> "警告" to Tile.Orange
-                            'D' -> "调试" to Tile.Blue
-                            'V' -> "详细" to Tile.Purple
-                            else -> "信息" to Tile.Green
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val visibleRows = if (showFull) rowCount
+                    else logOverviewRows(maxHeight.value, LocalDensity.current.fontScale, rowCount)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    overscrollEffect = null,
+                ) {
+                    item(key = "picker") {
+                        if (selectedFile != null) {
+                            FileSelector(files, selectedFile, refreshKey) {
+                                selectedIndex = it
+                                setFullMode(false)
+                            }
                         }
-                        LogRow(
-                            i, runGroups.size, level, tile, entry.tag, entry.time, entry.message,
-                            repeatTimes = group.repeatTimes,
-                        )
                     }
-                }
-                LogKind.CRASH, LogKind.NATIVE -> {
-                    if (crashSections.isEmpty() && !loading) item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
-                    items(crashSections.size, key = { "crash-$it" }) { i ->
-                        val section = crashSections[i]
-                        LogRow(i, crashSections.size, "崩溃", Tile.Red, section.title, null, section.body)
+                    item(key = "summary") {
+                        if (selectedFile != null && rowCount > 0) {
+                            val unit = if (kind == LogKind.RUN) "组" else "段"
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 3.dp, end = 3.dp, top = 5.dp, bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DashboardText(
+                                    if (showFull) "完整日志" else "最近 ${visibleRows} ${unit}",
+                                    Modifier.weight(1f), color = Dashboard.muted,
+                                    fontSize = 12.sp, lineHeight = 18.sp,
+                                )
+                                DashboardText(
+                                    "共 ${total} ${if (kind == LogKind.RUN) "条" else "段"}",
+                                    color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                                )
+                            }
+                        }
+                    }
+                    if (files.isEmpty()) {
+                        if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
+                    } else when (kind) {
+                        LogKind.RUN -> {
+                            if (rowCount == 0 && !fileLoading) {
+                                item(key = "empty-run") { LogsEmpty("此日志文件为空") }
+                            }
+                            items(visibleRows, key = { "run-${selectedFile?.name}-$showFull-$it" }) { i ->
+                                val group = runGroups[i]
+                                val entry = group.entry
+                                val (level, tile) = when (entry.level) {
+                                    'E', 'A', 'F' -> "错误" to Tile.Red
+                                    'W' -> "警告" to Tile.Orange
+                                    'D' -> "调试" to Tile.Blue
+                                    'V' -> "详细" to Tile.Purple
+                                    else -> "信息" to Tile.Green
+                                }
+                                LogRow(
+                                    i, visibleRows, level, tile, entry.tag, entry.time, entry.message,
+                                    repeatTimes = group.repeatTimes,
+                                )
+                            }
+                        }
+                        LogKind.CRASH, LogKind.NATIVE -> {
+                            if (rowCount == 0 && !fileLoading) {
+                                item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
+                            }
+                            items(visibleRows, key = { "crash-${selectedFile?.name}-$showFull-$it" }) { i ->
+                                val section = crashSections[i]
+                                LogRow(i, visibleRows, "崩溃", Tile.Red, section.title, null, section.body)
+                            }
+                        }
                     }
                 }
             }
-            if (selectedFile != null) {
-                item(key = "file-actions") {
-                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FileButton("保存文件", WcxIcons.Download, Modifier.weight(1f), onSave)
-                        FileButton("分享文件", WcxIcons.Share2, Modifier.weight(1f), onShare)
-                    }
+        }
+        if (selectedFile != null) {
+            LogFooter(
+                showFull = showFull,
+                canToggle = rowCount > 0,
+                onToggle = { setFullMode(!showFull) },
+                onSave = { onSave(selectedFile) },
+                onShare = { onShare(selectedFile) },
+            )
+        }
+    }
+}
+
+/** Estimate collapsed card room after the file picker and summary; retain normal type size. */
+private fun logOverviewRows(viewportDp: Float, fontScale: Float, entries: Int): Int {
+    if (entries <= 0) return 0
+    val scale = fontScale.coerceAtLeast(1f)
+    val reserved = 14f + 82f * scale
+    val row = 70f + 42f * (scale - 1f)
+    return ((viewportDp - reserved) / row).toInt().coerceIn(1, minOf(4, entries))
+}
+
+@Composable
+private fun LogFooter(
+    showFull: Boolean,
+    canToggle: Boolean,
+    onToggle: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(Dashboard.canvas)) {
+        DashboardDivider(0.dp)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 8.dp)) {
+            if (canToggle) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Dashboard.pill).clickable(role = Role.Button, onClick = onToggle)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DashboardIcon(
+                        if (showFull) WcxIcons.ChevronLeft else WcxIcons.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp).then(if (showFull) Modifier else Modifier.rotate(90f)),
+                        tint = Dashboard.onPill,
+                    )
+                    Spacer(Modifier.width(6.dp))
                     DashboardText(
-                        "分享前请检查日志中是否包含聊天内容或账号信息。",
-                        Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                        color = Dashboard.muted, fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.sp,
+                        if (showFull) "返回概览" else "查看完整日志",
+                        color = Dashboard.onPill, fontSize = 14.sp, lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
+                Spacer(Modifier.height(8.dp))
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FileButton("保存文件", WcxIcons.Download, Modifier.weight(1f), onSave)
+                FileButton("分享文件", WcxIcons.Share2, Modifier.weight(1f), onShare)
+            }
+            DashboardText(
+                "分享前请检查日志中是否包含聊天内容或账号信息。",
+                Modifier.padding(start = 3.dp, end = 3.dp, top = 6.dp),
+                color = Dashboard.muted, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
+            )
         }
     }
 }

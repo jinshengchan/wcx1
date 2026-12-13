@@ -330,7 +330,7 @@ private fun MainPagerScreen(
                         onOpenCategory = onOpenCategory,
                         onSearch = search,
                     )
-                    3 -> LogsPager()
+                    3 -> LogsPager(visible = active && pagerState.settledPage == 3)
                     else -> SettingsPager(onOpenSection, onOpenModuleHealth, search)
                 }
             }
