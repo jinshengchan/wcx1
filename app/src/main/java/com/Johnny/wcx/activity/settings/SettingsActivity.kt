@@ -19,6 +19,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text as DashboardText
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -53,9 +55,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Settings
 import com.Johnny.wcx.features.core.BaseFeature
@@ -510,6 +514,12 @@ fun FeatureRow(
         }
     }
 
+    val unavailable = item.unavailableReason
+    if (unavailable != null) {
+        UnavailableFeatureRow(item, unavailable, checked, onDisable = { toggle(false) })
+        return
+    }
+
     when (item) {
         is ClickableFeature -> BasicComponent(
             onClick = {
@@ -555,10 +565,45 @@ fun FeatureRow(
     }
 }
 
+@Composable
+private fun UnavailableFeatureRow(
+    item: SwitchFeature,
+    reason: String,
+    checked: Boolean,
+    onDisable: () -> Unit,
+) {
+    // isPlaceholder 同时涵盖尚未解析和已确认缺失，不把未完成的检测说成版本不兼容。
+    val pending = item.dexDelegates.any { it.getDescriptorString().isNullOrEmpty() }
+    val badge = if (pending) "兼容性待确认" else "当前微信版本不支持"
+    val detail = if (pending) "尚未完成兼容性检测，暂时不能开启。"
+        else reason.removePrefix("当前微信版本").removeSuffix("，该功能不可用").ifBlank { reason }
+    val tile = if (pending) Tile.Blue else Tile.Orange
+    val hasSwitch = item !is ClickableFeature || !item.noSwitchWidget
 
-
-
-
-
-
-
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(Dashboard.canvas, RoundedCornerShape(12.dp)).padding(12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                DashboardText(item.name, color = Dashboard.ink, fontSize = 15.sp,
+                    lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+                DashboardText(badge, Modifier.padding(top = 4.dp)
+                    .background(tile.fill, RoundedCornerShape(12.dp)).padding(horizontal = 9.dp, vertical = 2.dp),
+                    color = tile.tint, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)
+            }
+            if (hasSwitch) {
+                // 已保存的旧设置仍可手动关闭；展示时不改偏好，也不允许重新开启。
+                DashboardSwitch(item.name, checked = checked, enabled = checked) { next ->
+                    if (checked && !next) onDisable()
+                }
+            }
+        }
+        DashboardText(detail, Modifier.padding(top = 6.dp), color = Dashboard.muted,
+            fontSize = 13.sp, lineHeight = 19.sp)
+        if (hasSwitch && checked) {
+            DashboardText("已保留原开关设置，可手动关闭。", Modifier.padding(top = 2.dp),
+                color = Dashboard.muted, fontSize = 13.sp, lineHeight = 19.sp)
+        }
+    }
+}

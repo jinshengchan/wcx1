@@ -88,7 +88,6 @@ internal fun FeaturesPager(
 ) {
     val enabled = stats.enabled
     val showAprilFools = remember { LocalDate.now().isAprilFools }
-    var showStats by rememberSaveable { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -103,6 +102,7 @@ internal fun FeaturesPager(
             onFocused()
         }
     }
+    val hasInput = queryState.text.isNotEmpty()
     val query = queryState.text.toString().trim()
     val searching = query.isNotBlank()
 
@@ -126,18 +126,11 @@ internal fun FeaturesPager(
 
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
-    BackHandler(enabled = visible && !showStats && (searching || onlyEnabled)) {
-        if (searching) queryState.clearText() else onlyEnabled = false
+    BackHandler(enabled = visible && (hasInput || onlyEnabled)) {
+        if (hasInput) queryState.clearText() else onlyEnabled = false
     }
 
-    if (showStats && visible) FeatureStatsSheet(stats, onDismiss = { showStats = false })
-    DashboardPage("功能", state = listState, actions = {
-        FeatureStatsButton {
-            focusManager.clearFocus()
-            onFeaturesChanged()
-            showStats = true
-        }
-    }) {
+    DashboardPage("功能", state = listState) {
         item(key = "feature-search") {
             BasicTextField(
                 state = queryState,
@@ -166,17 +159,16 @@ internal fun FeaturesPager(
                         DashboardIcon(WcxIcons.Search, null, Modifier.size(20.dp), tint = Dashboard.muted)
                         Spacer(Modifier.width(10.dp))
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (queryState.text.isEmpty()) {
+                            if (!hasInput) {
                                 Material3Text("搜索功能，如语音转文字", color = Dashboard.muted,
                                     fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1)
                             }
                             input()
                         }
-                        IconButton(onClick = {
-                            queryState.clearText()
-                            focusManager.clearFocus()
-                        }) {
-                            DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
+                        if (hasInput) {
+                            IconButton(onClick = { queryState.clearText() }) {
+                                DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
+                            }
                         }
                     }
                 },

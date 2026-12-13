@@ -2,6 +2,9 @@ package com.Johnny.wcx.activity.settings
 
 import android.content.ComponentName
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.Icon as DashboardIcon
@@ -45,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -285,9 +289,19 @@ internal fun HomePager(
             }
         }
         item {
+            DashboardSection("功能统计")
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HomeStatistic("模块登记总数", stats.registeredTotal, Tile.Blue, Modifier.weight(1f))
+                HomeStatistic("已启用", stats.enabled.size, Tile.Green, Modifier.weight(1f))
+            }
+        }
+        item {
             val enabled = stats.enabled
             DashboardSection(
-                "已启用 · ${enabled.size}", badge = "全部 ${stats.total} 项",
+                "已启用功能",
                 action = "查看已启用", onAction = onOpenEnabledFeatures,
             )
             DashboardCard {
@@ -300,8 +314,7 @@ internal fun HomePager(
             }
         }
         item {
-            DashboardSection("版本更新")
-            DashboardCard {
+            DashboardCard(Modifier.padding(top = 16.dp)) {
                 val status = when {
                     isChecking -> "正在检查…"
                     latestVersion != null -> "新版本 v$latestVersion"
@@ -315,6 +328,26 @@ internal fun HomePager(
 }
 
 @Composable
+private fun HomeStatistic(label: String, count: Int, tile: Tile, modifier: Modifier) {
+    // 窄屏和大字体时让标签自然换到数字下方；两张卡保持等高。
+    FlowRow(
+        modifier.fillMaxHeight().background(Dashboard.card, RoundedCornerShape(17.dp))
+            .padding(horizontal = 12.dp, vertical = 13.dp)
+            .background(tile.fill, RoundedCornerShape(11.dp))
+            .heightIn(min = 45.dp).padding(horizontal = 10.dp, vertical = 4.dp)
+            .semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        DashboardText(count.toString(), color = tile.tint, fontSize = 25.sp, lineHeight = 32.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = 0.sp)
+        DashboardText(label, color = tile.tint, fontSize = 12.sp, lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+    }
+}
+
+@Composable
 private fun ActivationBanner(wechatVersion: String?, onClick: () -> Unit) {
     val gradient = if (LocalDashboardCustomColors.current) {
         Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary))
@@ -323,13 +356,13 @@ private fun ActivationBanner(wechatVersion: String?, onClick: () -> Unit) {
     }
     val ink = if (LocalDashboardCustomColors.current) MaterialTheme.colorScheme.onPrimary else Color.White
     BoxWithConstraints(
-        Modifier.fillMaxWidth().heightIn(min = 136.dp).clip(RoundedCornerShape(20.dp))
+        Modifier.fillMaxWidth().heightIn(min = 132.dp).clip(RoundedCornerShape(20.dp))
             .background(gradient).clickable(onClick = onClick),
     ) {
         // Leave the text its full width on compact screens or when font scaling is large.
         val artworkWidth = (maxWidth - 190.dp * LocalDensity.current.fontScale).coerceIn(0.dp, 166.dp)
         if (artworkWidth > 72.dp) {
-            LayerArtwork(Modifier.align(Alignment.CenterEnd).width(artworkWidth).height(136.dp))
+            LayerArtwork(Modifier.align(Alignment.CenterEnd).width(artworkWidth).height(132.dp))
         }
         Column(Modifier.padding(start = 18.dp, top = 18.dp, end = artworkWidth + 4.dp, bottom = 15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -403,10 +436,10 @@ private fun LayerArtwork(modifier: Modifier) {
 @Composable
 private fun Shortcut(label: String, icon: ImageVector, tile: Tile, modifier: Modifier, onClick: () -> Unit) {
     Column(
-        modifier.heightIn(min = 98.dp).clickable(onClick = onClick).padding(top = 15.dp, bottom = 13.dp),
+        modifier.heightIn(min = 87.dp).clickable(onClick = onClick).padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        DashboardTile(icon, tile, 42.dp, 22.dp)
+        DashboardTile(icon, tile, 40.dp, 22.dp)
         DashboardText(label, color = Dashboard.ink, fontSize = 13.sp, lineHeight = 18.sp,
             fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, textAlign = TextAlign.Center)
     }
