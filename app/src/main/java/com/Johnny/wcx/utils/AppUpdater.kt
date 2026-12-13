@@ -12,6 +12,7 @@ import androidx.core.net.toUri
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.utils.android.getSystemService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -156,6 +157,7 @@ object AppUpdater {
                 UpdateResult.UpToDate
             }
         }.getOrElse {
+            if (it is CancellationException) throw it
             UpdateResult.Error(it)
         }
     }

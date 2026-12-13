@@ -73,6 +73,7 @@ import com.Johnny.wcx.utils.UpdateResult
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.Intent
 import com.Johnny.wcx.utils.formatEpoch
+import kotlinx.coroutines.CancellationException
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -258,6 +259,7 @@ internal fun HomePager(
                 }
             }
         }.onFailure {
+            if (it is CancellationException) throw it
             WeLogger.e("HomePager", "Update check exception", it)
             latestVersion = null
             isLatest = false

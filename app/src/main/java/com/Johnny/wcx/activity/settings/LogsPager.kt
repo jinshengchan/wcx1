@@ -118,6 +118,15 @@ private data class RunLogGroup(
     val repeatTimes: List<String> = emptyList(),
 )
 
+/** Keep alert filtering in the running-log presentation; never change the loaded file. */
+private fun runLogAlerts(groups: List<RunLogGroup>): List<RunLogGroup> =
+    groups.filter { group ->
+        when (group.entry.level) {
+            'W', 'E', 'A', 'F' -> true
+            else -> false
+        }
+    }
+
 /** One crash-report section: a "==== Title ====" block and the body lines beneath it. */
 private data class CrashSection(
     val title: String,
@@ -473,6 +482,7 @@ private fun LogTabContent(
     var crashSections by remember(kind) { mutableStateOf<List<CrashSection>>(emptyList()) }
     var loading by remember(kind) { mutableStateOf(true) }
     var loadedFile by remember(kind) { mutableStateOf<Path?>(null) }
+    var readFailure by remember(kind) { mutableStateOf<String?>(null) }
     // Whether the file listing has completed at least once; keeps the spinner up on first open
     // until we actually know whether there are files (the selected file is null until then).
     var listed by remember(kind) { mutableStateOf(false) }
@@ -497,6 +507,7 @@ private fun LogTabContent(
     // `listed` gates the empty case so the spinner doesn't flash off before listing finishes.
     LaunchedEffect(selectedFile, refreshKey, listed) {
         loading = true
+        readFailure = null
         if (selectedFile == null) {
             loadedFile = null
             runGroups = emptyList(); crashSections = emptyList()
@@ -507,7 +518,18 @@ private fun LogTabContent(
             }
             return@LaunchedEffect
         }
-        val text = withContext(Dispatchers.IO) { readLog(selectedFile) }
+        val read = withContext(Dispatchers.IO) { runCatching { selectedFile.readText() } }
+        if (read.isFailure) {
+            val detail = read.exceptionOrNull()?.localizedMessage
+            readFailure = if (detail.isNullOrBlank()) "读取日志失败" else "读取日志失败：$detail"
+            runGroups = emptyList()
+            crashSections = emptyList()
+            loadedFile = selectedFile
+            loading = false
+            onRefreshingChange(false)
+            return@LaunchedEffect
+        }
+        val text = read.getOrThrow()
         when (kind) {
             LogKind.RUN -> runGroups = withContext(Dispatchers.Default) {
                 groupRunLogsNewestFirst(parseRunLog(text))
@@ -529,6 +551,11 @@ private fun LogTabContent(
         if (kind == LogKind.RUN) runGroups.sumOf { maxOf(1, it.repeatTimes.size) }
         else crashSections.size
     }
+    val runAlerts = remember(runGroups) { runLogAlerts(runGroups) }
+    val alertCount = remember(runAlerts) { runAlerts.sumOf { maxOf(1, it.repeatTimes.size) } }
+    val hasKnownRunLevel = remember(runGroups) { runGroups.any { it.entry.level != null } }
+    val runOverview = kind == LogKind.RUN && !showFull
+
     val pullState = rememberPullToRefreshState()
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
@@ -561,8 +588,9 @@ private fun LogTabContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                val overviewCount = if (runOverview && rowCount > 0) runAlerts.size else rowCount
                 val visibleRows = if (showFull) rowCount
-                    else logOverviewRows(maxHeight.value, LocalDensity.current.fontScale, rowCount)
+                    else logOverviewRows(maxHeight.value, LocalDensity.current.fontScale, overviewCount)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -586,12 +614,18 @@ private fun LogTabContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 DashboardText(
-                                    if (showFull) "完整日志" else "最近 ${visibleRows} ${unit}",
+                                    when {
+                                        showFull -> "完整日志"
+                                        runOverview && visibleRows == 0 -> "警告与错误"
+                                        runOverview -> "最近 ${visibleRows} 组警告与错误"
+                                        else -> "最近 ${visibleRows} ${unit}"
+                                    },
                                     Modifier.weight(1f), color = Dashboard.muted,
                                     fontSize = 12.sp, lineHeight = 18.sp,
                                 )
                                 DashboardText(
-                                    "共 ${total} ${if (kind == LogKind.RUN) "条" else "段"}",
+                                    if (runOverview) "共 ${alertCount} 条" else
+                                        "共 ${total} ${if (kind == LogKind.RUN) "条" else "段"}",
                                     color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp,
                                 )
                             }
@@ -599,13 +633,21 @@ private fun LogTabContent(
                     }
                     if (files.isEmpty()) {
                         if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
+                    } else if (!fileLoading && readFailure != null) {
+                        item(key = "read-error") { LogsEmpty(readFailure.orEmpty()) }
                     } else when (kind) {
                         LogKind.RUN -> {
-                            if (rowCount == 0 && !fileLoading) {
-                                item(key = "empty-run") { LogsEmpty("此日志文件为空") }
+                            if (!fileLoading && visibleRows == 0) {
+                                val message = when {
+                                    rowCount == 0 -> "此日志文件为空"
+                                    !hasKnownRunLevel -> "无法识别日志级别，请查看完整日志"
+                                    else -> "未发现警告或错误"
+                                }
+                                item(key = "empty-run") { LogsEmpty(message) }
                             }
+                            val displayedGroups = if (runOverview) runAlerts else runGroups
                             items(visibleRows, key = { "run-${selectedFile?.name}-$showFull-$it" }) { i ->
-                                val group = runGroups[i]
+                                val group = displayedGroups[i]
                                 val entry = group.entry
                                 val (level, tile) = when (entry.level) {
                                     'E', 'A', 'F' -> "错误" to Tile.Red
@@ -701,9 +743,6 @@ private fun LogFooter(
     }
 }
 
-/** Reads the full log file (modern devices handle multi-MB logs fine). */
-private fun readLog(file: Path): String =
-    runCatching { file.readText() }.getOrElse { "读取日志失败: ${it.message}" }
 // ---------------------------------------------------------------------------
 //  File selector + cards + empty state
 // ---------------------------------------------------------------------------

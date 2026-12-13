@@ -173,6 +173,7 @@ internal sealed interface SettingsNavTarget {
     data object ScriptManager : SettingsNavTarget
     data object ScriptDiagnostics : SettingsNavTarget
     data object ScriptFaq : SettingsNavTarget
+    data class SecretFriendGroup(val section: SecretFriendSection) : SettingsNavTarget
     data object SecretFriendDiagnostics : SettingsNavTarget
     data object ModuleHealth : SettingsNavTarget
     data object ThemeWorkshop : SettingsNavTarget
@@ -225,12 +226,31 @@ private fun SettingsRoot(onFinish: () -> Unit) {
                 onOpenAcknowledgements = { push(SettingsNavTarget.Acknowledgements) },
             )
 
-            is SettingsNavTarget.Category -> CategoryDetailScreen(
-                categoryName = screen.name,
-                focusedFeature = screen.feature,
-                onBack = pop,
-                onOpenSecretFriendDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
-            )
+            is SettingsNavTarget.Category -> if (
+                screen.name == SwitchFeature.SECRET_FRIEND_CATEGORY && screen.feature == null
+            ) {
+                CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
+                    SecretFriendOverviewRoute(
+                        active = stack.lastOrNull() == screen,
+                        onBack = pop,
+                        onOpenGroup = { push(SettingsNavTarget.SecretFriendGroup(it)) },
+                        onOpenDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
+                    )
+                }
+            } else {
+                CategoryDetailScreen(
+                    categoryName = screen.name,
+                    focusedFeature = screen.feature,
+                    onBack = pop,
+                    onOpenSecretFriendDiagnostics = { push(SettingsNavTarget.SecretFriendDiagnostics) },
+                )
+            }
+
+            is SettingsNavTarget.SecretFriendGroup -> {
+                CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
+                    SecretFriendSectionRoute(section = screen.section, onBack = pop)
+                }
+            }
 
             SettingsNavTarget.EnabledFeatures -> EnabledFeaturesScreen(
                 onBack = pop,
@@ -461,10 +481,16 @@ fun FeatureRow(
     item: BaseFeature,
     checked: Boolean,
     groupPaused: Boolean = (item as? SwitchFeature)?.underArticleAdMaster == true && !com.Johnny.wcx.constants.Preferences.articleAdMasterEnabled,
+    allowPausedClick: Boolean = false,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val context = LocalComponentActivity.current
     val configKey = item.name
+
+    fun openClickable(feature: ClickableFeature) {
+        runCatching { feature.onClick(context) }
+            .onFailure { WeLogger.e("SettingsActivity", "onClick failed for ${feature.displayName}", it) }
+    }
 
     // API 服务 / 常驻常开功能等无开关项（非 SwitchFeature）：仅展示信息行，不注册开关
     if (item !is SwitchFeature) {
@@ -488,6 +514,7 @@ fun FeatureRow(
         BasicComponent(
             title = item.displayName,
             summary = if (checked) "总开关已关闭，保留开启选择" else "总开关已关闭",
+            onClick = if (allowPausedClick && item is ClickableFeature) ({ openClickable(item) }) else null,
             endActions = { androidx.compose.material3.Switch(checked, onCheckedChange = null, enabled = false) },
         )
         return
@@ -522,10 +549,7 @@ fun FeatureRow(
 
     when (item) {
         is ClickableFeature -> BasicComponent(
-            onClick = {
-                runCatching { item.onClick(context) }
-                    .onFailure { WeLogger.e("SettingsActivity", "onClick failed for ${item.displayName}", it) }
-            },
+            onClick = { openClickable(item) },
             endActions = {
                 if (!item.noSwitchWidget) {
                     Switch(checked = checked, onCheckedChange = { toggle(it) })
