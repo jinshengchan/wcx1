@@ -394,7 +394,7 @@ private fun ActivationBanner(wechatVersion: String?, onClick: () -> Unit) {
 
 // Decorative artwork in density-independent design coordinates; no bitmap or offscreen layer.
 @Composable
-private fun LayerArtwork(modifier: Modifier) {
+internal fun LayerArtwork(modifier: Modifier) {
     Canvas(modifier.clip(RoundedCornerShape(0.dp))) {
         val ratio = size.width / 166f
         withTransform({

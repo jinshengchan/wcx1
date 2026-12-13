@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.BuildConfig
@@ -33,6 +35,7 @@ import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.items.beautify.ThemeStore
 import com.Johnny.wcx.ui.dashboard.*
+import kotlin.math.ceil
 
 // The design shows the first fifteen cards. Keep other (and future) categories reachable
 // below them without pinning the quick actions or exposing private category counts.
@@ -152,15 +155,33 @@ private fun SinglePageBanner(wechatVersion: String?, onDevice: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp)).background(gradient)
             .clickable(role = Role.Button, onClickLabel = "设备与环境", onClick = onDevice)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(WcxIcons.CircleCheck, null, Modifier.size(19.dp), tint = ink)
-        Column(Modifier.weight(1f)) {
-            Text("模块已激活", color = ink, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
-            Text(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString(" · "),
-                color = ink, fontSize = 11.sp, lineHeight = 16.sp)
+        Layout(modifier = Modifier.weight(1f), content = {
+            Column {
+                Text("模块已激活", color = ink, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+                Text(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString(" · "),
+                    color = ink, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+            LayerArtwork(Modifier)
+        }) { (text, artwork), constraints ->
+            // Text keeps the entire original slot. Only decorate the space it doesn't use.
+            val labels = text.measure(constraints.copy(minWidth = 0))
+            val gap = constraints.maxWidth - labels.width
+            val aspect = 166f / 136f
+            // Use at most 8dp of each vertical inset, keeping both + marks inside the card.
+            val width = minOf(gap - 8.dp.roundToPx(), 66.dp.roundToPx(),
+                ((labels.height + 16.dp.roundToPx()) * aspect).toInt())
+            val art = if (width >= 48.dp.roundToPx() && fontScale <= 1.3f) {
+                artwork.measure(Constraints.fixed(width, ceil(width / aspect).toInt()))
+            } else null
+            layout(constraints.maxWidth, labels.height) {
+                labels.placeRelative(0, 0)
+                art?.placeRelative(labels.width + (gap - art.width) / 2, (labels.height - art.height) / 2)
+            }
         }
         Text("设备与环境", Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(20.dp))
             .border(1.dp, ink.copy(alpha = .3f), RoundedCornerShape(20.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
