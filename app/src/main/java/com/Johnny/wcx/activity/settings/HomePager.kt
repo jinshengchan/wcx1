@@ -214,6 +214,7 @@ internal fun HomePager(
     onOpenSection: (SettingsSection) -> Unit,
     onOpenFeature: (String, String) -> Unit,
     onOpenFeatures: () -> Unit,
+    onSwitchLayout: () -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenModuleHealth: () -> Unit,
     stats: FeatureStatistics,
@@ -271,6 +272,7 @@ internal fun HomePager(
         title = "WCX1",
         brand = true,
         actions = {
+            DashboardLayoutShortcut(toSinglePage = true, onClick = onSwitchLayout)
             DashboardButton(WcxIcons.Search, "搜索功能", onOpenFeatures)
             Spacer(Modifier.width(2.dp))
             DashboardButton(WcxIcons.CircleHelp, "关于 WCX1", { onOpenSection(SettingsSection.ABOUT) })

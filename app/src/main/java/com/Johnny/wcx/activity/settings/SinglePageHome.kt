@@ -72,6 +72,7 @@ private fun gridCounts(stats: FeatureStatistics): Map<String, CategoryCount> {
 internal fun SinglePageHome(
     stats: FeatureStatistics,
     onSearch: () -> Unit,
+    onSwitchLayout: () -> Unit,
     onOpenCategory: (String) -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
     onOpenEnabledFeatures: () -> Unit,
@@ -85,6 +86,7 @@ internal fun SinglePageHome(
         title = "WCX1",
         brand = true,
         actions = {
+            DashboardLayoutShortcut(toSinglePage = false, onClick = onSwitchLayout)
             DashboardButton(WcxIcons.Search, "搜索功能", onSearch)
             DashboardButton(WcxIcons.CircleHelp, "关于 WCX1", { onOpenSection(SettingsSection.ABOUT) })
         },

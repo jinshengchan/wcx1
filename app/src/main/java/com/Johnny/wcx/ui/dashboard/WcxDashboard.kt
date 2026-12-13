@@ -2,6 +2,7 @@ package com.Johnny.wcx.ui.dashboard
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -130,6 +131,34 @@ internal fun DashboardButton(icon: ImageVector, label: String, onClick: () -> Un
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(22.dp), tint = Dashboard.ink)
+    }
+}
+
+/** Homepage layout toggle: the icon and short label both describe the destination. */
+@Composable
+internal fun DashboardLayoutShortcut(toSinglePage: Boolean, onClick: () -> Unit) {
+    val label = if (toSinglePage) "单页" else "五页"
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier.heightIn(min = 48.dp).widthIn(min = 52.dp)
+            .clip(shape)
+            .clickable(role = Role.Button, onClickLabel = "切到${label}模式", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.background(Dashboard.pill.copy(alpha = .50f), shape)
+                .border(1.dp, Dashboard.line, shape)
+                .heightIn(min = 32.dp).padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                if (toSinglePage) WcxIcons.LayoutGrid else WcxIcons.PageWithBottomBar,
+                null, Modifier.size(15.dp), tint = Dashboard.onPill,
+            )
+            Text(label, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1,
+                color = Dashboard.onPill, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 

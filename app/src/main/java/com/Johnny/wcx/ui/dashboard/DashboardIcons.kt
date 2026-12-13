@@ -57,6 +57,12 @@ internal object WcxIcons {
             "M4 14h5q1 0 1 1v5q0 1 -1 1h-5q-1 0 -1 -1v-5q0 -1 1 -1Z",
         )
     }
+    val PageWithBottomBar by lazy {
+        icon("page-with-bottom-bar",
+            "M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2Z",
+            "M4 15h16", "M8 18h1m3 0h1m3 0h1",
+        )
+    }
     val SquareTerminal by lazy {
         icon("square-terminal",
             "m7 11 2-2-2-2",

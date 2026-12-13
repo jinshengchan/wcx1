@@ -217,13 +217,18 @@ private fun SettingsRoot(onFinish: () -> Unit) {
     val mainActive = stack.lastOrNull() == SettingsNavTarget.Main
     // The pager remains composed behind secondary pages. Reread settings on return;
     // changing layout starts at its own home rather than stranding the user in Settings.
-    val layout = remember(mainActive) { DashboardLayout.read() }
+    var layout by remember(mainActive) { mutableStateOf(DashboardLayout.read()) }
     MiuixStackNavigator(stack = stack, onExitRoot = onFinish) { screen, push, pop ->
         when (screen) {
             SettingsNavTarget.Main -> key(layout.singlePage) {
                 MainPagerScreen(
                     active = mainActive,
                     layout = layout,
+                    onSwitchLayout = {
+                        val singlePage = !layout.singlePage
+                        WePrefs.putBool(DashboardLayout.SINGLE, singlePage)
+                        layout = layout.copy(singlePage = singlePage)
+                    },
                     onOpenCategory = { push(SettingsNavTarget.Category(it)) },
                     onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
                     onOpenSection = { push(SettingsNavTarget.Section(it)) },
@@ -306,6 +311,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 private fun MainPagerScreen(
     active: Boolean,
     layout: DashboardLayout,
+    onSwitchLayout: () -> Unit,
     onOpenCategory: (String) -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenFeature: (String, String) -> Unit,
@@ -376,6 +382,7 @@ private fun MainPagerScreen(
                             SinglePageHome(
                                 stats = stats,
                                 onSearch = search,
+                                onSwitchLayout = onSwitchLayout,
                                 onOpenCategory = onOpenCategory,
                                 onOpenSection = onOpenSection,
                                 onOpenEnabledFeatures = onOpenEnabledFeatures,
@@ -384,6 +391,7 @@ private fun MainPagerScreen(
                             )
                         } else HomePager(
                             onOpenFeatures = search,
+                            onSwitchLayout = onSwitchLayout,
                             onOpenFeature = onOpenFeature,
                             onOpenSection = onOpenSection,
                             onOpenEnabledFeatures = onOpenEnabledFeatures,
