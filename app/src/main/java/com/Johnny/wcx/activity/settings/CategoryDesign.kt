@@ -253,9 +253,17 @@ internal fun CategoryDesignRow(
     onCheckedChange: ((Boolean) -> Unit)? = null,
     onOpen: (() -> Unit)? = null,
     status: String? = null,
+    showStatusSummary: Boolean = false,
+    toggleRow: Boolean = false,
 ) {
-    // Siblings, not a single clickable parent: even a paused switch cannot open a detail.
-    Row(Modifier.fillMaxWidth().padding(end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    // The whole row toggles only when it has no separate settings destination.
+    val rowToggle = toggleRow && onOpen == null && checked != null && switchEnabled && onCheckedChange != null
+    val rowModifier = Modifier.fillMaxWidth().then(
+        if (rowToggle && checked != null && onCheckedChange != null) {
+            Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+        } else Modifier,
+    )
+    Row(rowModifier.padding(end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).heightIn(min = 62.dp)
                 .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
@@ -276,7 +284,7 @@ internal fun CategoryDesignRow(
                     Text(
                         caption,
                         Modifier.padding(top = 4.dp).then(
-                            if (showSummary) Modifier.semantics { contentDescription = "$caption，$summary" } else Modifier,
+                            if (showSummary && !showStatusSummary) Modifier.semantics { contentDescription = "$caption，$summary" } else Modifier,
                         ),
                         color = when {
                             !paused -> Dashboard.muted
@@ -285,11 +293,17 @@ internal fun CategoryDesignRow(
                         },
                         fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
                     )
+                    if (showSummary && showStatusSummary) {
+                        Text(
+                            summary.orEmpty(), Modifier.padding(top = 3.dp), color = Dashboard.muted,
+                            fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
+                        )
+                    }
                 }
             }
         }
         if (checked != null) {
-            CategorySwitch(title, checked, switchEnabled && onCheckedChange != null, onCheckedChange)
+            CategorySwitch(title, checked, switchEnabled && onCheckedChange != null, onCheckedChange, interactive = !rowToggle)
         }
         if (onOpen != null) {
             Box(
@@ -303,7 +317,13 @@ internal fun CategoryDesignRow(
 }
 
 @Composable
-private fun CategorySwitch(title: String, checked: Boolean, enabled: Boolean, onChange: ((Boolean) -> Unit)?) {
+private fun CategorySwitch(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: ((Boolean) -> Unit)?,
+    interactive: Boolean,
+) {
     val themed = Dashboard.themed
     val track = when {
         !enabled -> if (themed) Dashboard.muted.copy(alpha = .36f) else Color(0xFFC5D0E4)
@@ -324,8 +344,11 @@ private fun CategorySwitch(title: String, checked: Boolean, enabled: Boolean, on
         else -> Color(0xFF687990)
     }
     Box(
-        Modifier.size(48.dp).semantics { contentDescription = title }
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch) { if (enabled) onChange?.invoke(it) },
+        Modifier.size(48.dp).then(
+            if (interactive) Modifier.semantics { contentDescription = title }
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch) { if (enabled) onChange?.invoke(it) }
+            else Modifier,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         Box(

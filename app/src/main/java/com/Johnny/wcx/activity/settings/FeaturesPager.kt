@@ -3,6 +3,9 @@ package com.Johnny.wcx.activity.settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -10,8 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon as DashboardIcon
+import androidx.compose.material3.IconButton as DashboardIconButton
+import androidx.compose.material3.TextButton as DashboardTextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -35,6 +41,7 @@ import androidx.compose.material3.Text as Material3Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
@@ -54,7 +61,6 @@ import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.preferences.WePrefs
-import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.utils.android.showToastSuspend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,8 +136,20 @@ internal fun FeaturesPager(
                     (it === AiWorkbench && "AI回复助手".contains(query.replace(" ", ""), ignoreCase = true))
         }.map { if (it.name in AI_REPLY_CHILDREN) AiWorkbench else it }.distinctBy { it.name }
     }
-    val switchStates = remember(visible) { mutableStateMapOf<String, Boolean>() }
+    val searchRevision = remember { mutableIntStateOf(0) }
+    val latestFeaturesChanged = rememberUpdatedState(onFeaturesChanged)
+    val refreshSearch: () -> Unit = remember(searchRevision, latestFeaturesChanged) {
+        {
+            searchRevision.intValue += 1
+            latestFeaturesChanged.value()
+        }
+    }
+    val searchForeground = visible && LocalWindowInfo.current.isWindowFocused
+    val registeredOrdinals = remember {
+        FeaturesProvider.ALL_HOOK_ITEMS.withIndex().associate { (index, item) -> item to index }
+    }
     var searchHistory by remember { mutableStateOf(loadFeatureSearchHistory()) }
+    val showHistory = visible && focused && !hasInput && searchHistory.isNotEmpty()
 
     fun saveHistory(next: List<String>) {
         if (next == searchHistory) return
@@ -142,81 +160,107 @@ internal fun FeaturesPager(
 
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
-    BackHandler(enabled = visible && (hasInput || onlyEnabled)) {
-        if (hasInput) queryState.clearText() else onlyEnabled = false
+    BackHandler(enabled = visible && (hasInput || showHistory || onlyEnabled)) {
+        when {
+            hasInput -> queryState.clearText()
+            showHistory -> focusManager.clearFocus()
+            else -> onlyEnabled = false
+        }
     }
 
     DashboardPage("功能", state = listState) {
         item(key = "feature-search") {
-            BasicTextField(
-                state = queryState,
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
-                    .onFocusChanged { focused = it.hasFocus },
-                textStyle = TextStyle(color = Dashboard.ink, fontSize = 14.sp, lineHeight = 20.sp),
-                cursorBrush = SolidColor(Dashboard.active),
-                lineLimits = TextFieldLineLimits.SingleLine,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                onKeyboardAction = { defaultAction ->
-                    if (filteredItems.isNotEmpty()) {
-                        saveHistory(updateFeatureSearchHistory(searchHistory, query))
-                    }
-                    defaultAction()
-                },
-                decorator = { input ->
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .background(Dashboard.card, RoundedCornerShape(16.dp)).padding(start = 13.dp, end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DashboardIcon(WcxIcons.Search, null, Modifier.size(20.dp), tint = Dashboard.muted)
-                        Spacer(Modifier.width(10.dp))
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (!hasInput) {
-                                Material3Text("搜索功能，如语音转文字", color = Dashboard.muted,
-                                    fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1)
-                            }
-                            input()
+            Column(
+                Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus }.focusGroup()
+                    .clip(RoundedCornerShape(16.dp)).background(Dashboard.card),
+            ) {
+                BasicTextField(
+                    state = queryState,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                    textStyle = TextStyle(color = Dashboard.ink, fontSize = 14.sp, lineHeight = 20.sp),
+                    cursorBrush = SolidColor(Dashboard.active),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    onKeyboardAction = { defaultAction ->
+                        if (filteredItems.isNotEmpty()) {
+                            saveHistory(updateFeatureSearchHistory(searchHistory, query))
                         }
-                        if (hasInput) {
-                            IconButton(onClick = { queryState.clearText() }) {
-                                DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
+                        defaultAction()
+                    },
+                    decorator = { input ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .padding(start = 13.dp, end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DashboardIcon(WcxIcons.Search, null, Modifier.size(20.dp), tint = Dashboard.muted)
+                            Spacer(Modifier.width(10.dp))
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (!hasInput) {
+                                    Material3Text("搜索功能，如语音转文字", color = Dashboard.muted,
+                                        fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1)
+                                }
+                                input()
+                            }
+                            if (hasInput) {
+                                IconButton(onClick = {
+                                    focusRequester.requestFocus()
+                                    queryState.clearText()
+                                }) {
+                                    DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
+                                }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+                if (showHistory) {
+                    FeatureSearchHistory(
+                        terms = searchHistory,
+                        onChoose = { term ->
+                            focusRequester.requestFocus()
+                            queryState.edit {
+                                replace(0, length, term)
+                                selection = TextRange(length)
+                            }
+                        },
+                        onRemove = { term ->
+                            focusRequester.requestFocus()
+                            saveHistory(removeFeatureSearchHistoryEntry(searchHistory, term))
+                        },
+                        onClear = {
+                            focusRequester.requestFocus()
+                            saveHistory(emptyList())
+                        },
+                    )
+                }
+            }
         }
 
         if (searching) {
-            // Search results replace the category list while a query is active
             if (filteredItems.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "未匹配到任何相关功能",
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
+                item(key = "feature-search-empty") {
+                    CategoryDesignEmpty("未匹配到任何相关功能")
                 }
             } else {
-                itemsIndexed(filteredItems, key = { _, item -> item.name }) { index, item ->
-                    Column(
-                        modifier = Modifier
-                            .then(if (index == 0) Modifier.padding(top = 12.dp) else Modifier)
-                            .groupedCardItem(index, filteredItems.size),
-                    ) {
-                        FeatureRow(
+                item(key = "feature-search-results") {
+                    CategoryDesignSection("搜索结果 · ${filteredItems.size}")
+                }
+                itemsIndexed(filteredItems, key = { _, item -> "search:${item.name}" }) { index, item ->
+                    val choice = remember(item, searchForeground, searchRevision.intValue) {
+                        val canToggle = item !is ClickableFeature || !item.noSwitchWidget
+                        CategoryChoice(
+                            ordinal = registeredOrdinals[item] ?: index,
                             item = item,
-                            checked = switchStates[item.name] ?: item.configuredEnabled,
-                            onCheckedChange = {
-                                switchStates[item.name] = it
-                                onFeaturesChanged()
-                            },
+                            checked = if (canToggle) item.configuredEnabled else null,
+                            paused = item.underArticleAdMaster && !Preferences.articleAdMasterEnabled,
+                            unavailable = item.unavailableReason,
+                        )
+                    }
+                    CategoryDesignCardItem(index, filteredItems.size) {
+                        CategoryFeatureRow(
+                            item.categories.firstOrNull().orEmpty(), choice, refreshSearch,
+                            showStatusSummary = true,
+                            togglePlainRow = true,
                         )
                     }
                 }
@@ -226,48 +270,6 @@ internal fun FeaturesPager(
                 DashboardSegments(listOf("分类浏览", "已启用 ${enabled.size}"), if (onlyEnabled) 1 else 0) {
                     focusManager.clearFocus()
                     onlyEnabled = it == 1
-                }
-            }
-            if (focused && searchHistory.isNotEmpty()) {
-                item {
-                    Card(Modifier.padding(top = 12.dp).fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("搜索历史", Modifier.weight(1f))
-                            TextButton(onClick = { saveHistory(emptyList()) }) { Material3Text("清空全部") }
-                        }
-                        searchHistory.forEach { term ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier.weight(1f).heightIn(min = 48.dp)
-                                        .clickable {
-                                            queryState.edit {
-                                                replace(0, length, term)
-                                                selection = TextRange(length)
-                                            }
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Text(term)
-                                }
-                                IconButton(
-                                    modifier = Modifier.size(48.dp),
-                                    onClick = { saveHistory(removeFeatureSearchHistoryEntry(searchHistory, term)) },
-                                ) {
-                                    DashboardIcon(
-                                        MaterialSymbols.Outlined.Delete, "删除搜索历史：$term",
-                                        Modifier.size(18.dp), tint = Dashboard.muted,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
             if (showAprilFools) {
@@ -317,6 +319,47 @@ internal fun FeaturesPager(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureSearchHistory(
+    terms: List<String>,
+    onChoose: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Spacer(Modifier.padding(horizontal = 13.dp).fillMaxWidth().height(1.dp).background(Dashboard.line))
+    Row(
+        Modifier.fillMaxWidth().padding(start = 13.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Material3Text("搜索历史", Modifier.weight(1f), color = Dashboard.muted, fontSize = 13.sp)
+        DashboardTextButton(onClick = onClear) {
+            Material3Text("清空全部", color = Dashboard.active, fontSize = 13.sp)
+        }
+    }
+    Column(Modifier.heightIn(max = 192.dp).verticalScroll(rememberScrollState())) {
+        terms.forEach { term ->
+            Row(
+                Modifier.fillMaxWidth().padding(end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.weight(1f).heightIn(min = 48.dp)
+                        .clickable { onChoose(term) }.padding(horizontal = 13.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Material3Text(term, color = Dashboard.ink, fontSize = 14.sp)
+                }
+                DashboardIconButton(modifier = Modifier.size(48.dp), onClick = { onRemove(term) }) {
+                    DashboardIcon(
+                        MaterialSymbols.Outlined.Delete, "删除搜索历史：$term",
+                        Modifier.size(18.dp), tint = Dashboard.muted,
+                    )
                 }
             }
         }
@@ -673,7 +716,13 @@ private fun categoryIcon(category: String, choice: CategoryChoice): Pair<ImageVe
 }
 
 @Composable
-private fun CategoryFeatureRow(category: String, choice: CategoryChoice, refresh: () -> Unit) {
+private fun CategoryFeatureRow(
+    category: String,
+    choice: CategoryChoice,
+    refresh: () -> Unit,
+    showStatusSummary: Boolean = false,
+    togglePlainRow: Boolean = false,
+) {
     val activity = LocalComponentActivity.current
     val item = choice.item
     val feature = item as? SwitchFeature
@@ -692,12 +741,17 @@ private fun CategoryFeatureRow(category: String, choice: CategoryChoice, refresh
         reason != null -> reason
         else -> item.description.takeIf { it.isNotBlank() }
     }
+    val statusSummary = if (showStatusSummary && reason != null && choice.checked == true && !choice.paused) {
+        listOfNotNull(summary, "可手动关闭已保存的开关。").joinToString(" ")
+    } else summary
     CategoryDesignRow(
         title = item.name,
-        summary = summary,
+        summary = statusSummary,
         icon = icon,
         tile = tile,
         status = status,
+        showStatusSummary = showStatusSummary,
+        toggleRow = togglePlainRow && item !is ClickableFeature && reason == null && !choice.paused,
         checked = choice.checked,
         switchEnabled = !choice.paused && (reason == null || choice.checked == true),
         onCheckedChange = if (feature == null || choice.checked == null || choice.paused) null else { next ->
