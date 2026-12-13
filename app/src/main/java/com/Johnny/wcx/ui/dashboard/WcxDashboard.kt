@@ -134,6 +134,7 @@ internal fun DashboardSection(
     label: String,
     first: Boolean = false,
     action: String? = null,
+    badge: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
     Row(
@@ -141,8 +142,24 @@ internal fun DashboardSection(
             .padding(start = 3.dp, top = if (first) 0.dp else 2.dp, bottom = if (first) 12.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f), color = Dashboard.ink, fontSize = 16.sp, lineHeight = 22.sp,
-            letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
+        if (badge == null) {
+            Text(label, Modifier.weight(1f), color = Dashboard.ink, fontSize = 16.sp, lineHeight = 22.sp,
+                letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
+        } else {
+            FlowRow(
+                Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, color = Dashboard.ink, fontSize = 16.sp, lineHeight = 22.sp,
+                    letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    badge, Modifier.background(Dashboard.track, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    color = Dashboard.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium, letterSpacing = 0.sp,
+                )
+            }
+        }
         if (action != null && onAction != null) {
             Row(
                 Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onAction)

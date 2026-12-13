@@ -3,6 +3,7 @@ package com.Johnny.wcx.activity.settings
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text as DashboardText
 import androidx.compose.material3.Icon as DashboardIcon
 import androidx.compose.runtime.produceState
@@ -47,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,6 +104,14 @@ private data class RunLogEntry(
     val level: Char?,
     val tag: String?,
     val message: String,
+    val date: String? = null,
+    val moduleTag: String? = null,
+)
+
+/** One visible row; a repeated message is kept once, with every original timestamp. */
+private data class RunLogGroup(
+    val entry: RunLogEntry,
+    val repeatTimes: List<String> = emptyList(),
 )
 
 /** One crash-report section: a "==== Title ====" block and the body lines beneath it. */
@@ -126,18 +137,27 @@ private val RUN_LOG_REGEX = Regex(
  */
 private fun parseRunLog(text: String): List<RunLogEntry> {
     val out = ArrayList<RunLogEntry>()
-    for (line in text.lineSequence()) {
+    // A file-ending newline terminates the last record, not an extra continuation line.
+    // Strip just that one terminator, preserving actual blank lines inside messages.
+    val body = when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith('\n') || text.endsWith('\r') -> text.dropLast(1)
+        else -> text
+    }
+    for (line in body.lineSequence()) {
         if (line.isEmpty() && out.isEmpty()) continue
         val m = RUN_LOG_REGEX.matchEntire(line)
         when {
             m != null -> {
-                val (_, time, level, _, tag, msg) = m.destructured
+                val (date, time, level, moduleTag, tag, msg) = m.destructured
                 out.add(
                     RunLogEntry(
                         time = time,
                         level = level.firstOrNull(),
                         tag = tag.trim().ifEmpty { null },
                         message = msg,
+                        date = date,
+                        moduleTag = moduleTag,
                     ),
                 )
             }
@@ -151,6 +171,31 @@ private fun parseRunLog(text: String): List<RunLogEntry> {
         }
     }
     return out
+}
+
+/** Keep newest-first display order and merge only adjacent, fully matching records. */
+private fun groupRunLogsNewestFirst(entries: List<RunLogEntry>): List<RunLogGroup> {
+    val groups = ArrayList<RunLogGroup>()
+    var index = entries.lastIndex
+    while (index >= 0) {
+        val entry = entries[index--]
+        var times: MutableList<String>? = null
+        if (entry.date != null && entry.time != null && entry.level != null) {
+            while (index >= 0) {
+                val previous = entries[index]
+                val time = previous.time ?: break
+                if (entry.date != previous.date || entry.level != previous.level ||
+                    entry.moduleTag != previous.moduleTag || entry.tag != previous.tag ||
+                    entry.message != previous.message
+                ) break
+                val batch = times ?: mutableListOf(entry.time).also { times = it }
+                batch.add(time)
+                index--
+            }
+        }
+        groups.add(RunLogGroup(entry, times.orEmpty()))
+    }
+    return groups
 }
 
 /**
@@ -420,7 +465,7 @@ private fun LogTabContent(
     var files by remember(kind) { mutableStateOf<List<Path>>(emptyList()) }
     var selectedIndex by rememberSaveable(kind) { mutableIntStateOf(0) }
     // Parsed content of the selected file (type depends on kind).
-    var runEntries by remember(kind) { mutableStateOf<List<RunLogEntry>>(emptyList()) }
+    var runGroups by remember(kind) { mutableStateOf<List<RunLogGroup>>(emptyList()) }
     var crashSections by remember(kind) { mutableStateOf<List<CrashSection>>(emptyList()) }
     var loading by remember(kind) { mutableStateOf(true) }
     // Whether the file listing has completed at least once; keeps the spinner up on first open
@@ -443,7 +488,7 @@ private fun LogTabContent(
     LaunchedEffect(selectedFile, refreshKey, listed) {
         loading = true
         if (selectedFile == null) {
-            runEntries = emptyList(); crashSections = emptyList()
+            runGroups = emptyList(); crashSections = emptyList()
             // Only settle to "not loading" once listing is done and there is genuinely no file.
             if (listed) {
                 loading = false
@@ -453,7 +498,9 @@ private fun LogTabContent(
         }
         val text = withContext(Dispatchers.IO) { readLog(selectedFile) }
         when (kind) {
-            LogKind.RUN -> runEntries = withContext(Dispatchers.Default) { parseRunLog(text).asReversed() }
+            LogKind.RUN -> runGroups = withContext(Dispatchers.Default) {
+                groupRunLogsNewestFirst(parseRunLog(text))
+            }
             LogKind.CRASH, LogKind.NATIVE -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
         }
         loading = false
@@ -489,9 +536,10 @@ private fun LogTabContent(
                 if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
             } else when (kind) {
                 LogKind.RUN -> {
-                    if (runEntries.isEmpty() && !loading) item(key = "empty-run") { LogsEmpty("此日志文件为空") }
-                    items(runEntries.size, key = { "run-$it" }) { i ->
-                        val entry = runEntries[i]
+                    if (runGroups.isEmpty() && !loading) item(key = "empty-run") { LogsEmpty("此日志文件为空") }
+                    items(runGroups.size, key = { "run-${selectedFile?.name}-$it" }) { i ->
+                        val group = runGroups[i]
+                        val entry = group.entry
                         val (level, tile) = when (entry.level) {
                             'E', 'A', 'F' -> "错误" to Tile.Red
                             'W' -> "警告" to Tile.Orange
@@ -499,7 +547,10 @@ private fun LogTabContent(
                             'V' -> "详细" to Tile.Purple
                             else -> "信息" to Tile.Green
                         }
-                        LogRow(i, runEntries.size, level, tile, entry.tag, entry.time, entry.message)
+                        LogRow(
+                            i, runGroups.size, level, tile, entry.tag, entry.time, entry.message,
+                            repeatTimes = group.repeatTimes,
+                        )
                     }
                 }
                 LogKind.CRASH, LogKind.NATIVE -> {
@@ -588,42 +639,104 @@ private fun FileButton(label: String, icon: ImageVector, modifier: Modifier, onC
 }
 
 @Composable
-private fun LogRow(index: Int, total: Int, level: String, tile: Tile, tag: String?, time: String?, message: String) {
-    var expanded by remember(message, tag, time) { mutableStateOf(false) }
+private fun LogRow(
+    index: Int,
+    total: Int,
+    level: String,
+    tile: Tile,
+    tag: String?,
+    time: String?,
+    message: String,
+    repeatTimes: List<String> = emptyList(),
+) {
+    var expanded by remember(message, tag, time, repeatTimes.size) { mutableStateOf(false) }
     val top = if (index == 0) 20.dp else 0.dp
     val bottom = if (index == total - 1) 20.dp else 0.dp
+    // Keep the two-character level and the divider aligned even at larger font scales.
+    val density = LocalDensity.current
+    val badgeWidth = with(density) { 11.sp.toDp() * 2 } + 12.dp
+    val metaHeight = with(density) { 22.sp.toDp() }
+    val rowInset = 13.dp
+    val badgeGap = 15.dp
+    val levelColor = when {
+        Dashboard.themed -> tile.tint
+        tile == Tile.Green -> Color(0xFF006C56)
+        tile == Tile.Orange -> Color(0xFF9A5200)
+        else -> tile.tint
+    }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
             .background(Dashboard.card).clickable { expanded = !expanded },
     ) {
-        if (index != 0) DashboardDivider(65.dp)
-        Row(Modifier.fillMaxWidth().heightIn(min = if (index == 0) 74.dp else 73.dp)
-            .padding(start = 15.dp, end = 15.dp, top = 14.dp, bottom = 14.dp)) {
-            DashboardText(level, Modifier.background(tile.fill, RoundedCornerShape(7.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp), color = tile.tint, fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold, lineHeight = 17.sp)
-            Spacer(Modifier.width(12.dp))
+        if (index != 0) DashboardDivider(rowInset + badgeWidth + badgeGap)
+        Row(Modifier.fillMaxWidth().heightIn(min = if (index == 0) 70.dp else 69.dp)
+            .padding(horizontal = rowInset, vertical = 12.dp)) {
+            Box(
+                Modifier.width(badgeWidth).heightIn(min = metaHeight).background(tile.fill, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                DashboardText(level, color = levelColor, fontSize = 11.sp, letterSpacing = 0.sp,
+                    fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, maxLines = 1)
+            }
+            Spacer(Modifier.width(badgeGap))
             Column(Modifier.weight(1f)) {
                 val stamp = if (expanded) time else time?.take(5)
                 val meta = listOfNotNull(stamp, tag?.takeIf { it.isNotBlank() }).joinToString(" · ")
                 if (meta.isNotBlank()) {
-                    DashboardText(meta, color = Dashboard.muted, fontSize = 12.sp, lineHeight = 20.sp,
-                        fontFamily = FontFamily.Monospace, maxLines = if (expanded) Int.MAX_VALUE else 1,
-                        overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DashboardText(
+                            meta, Modifier.weight(1f), color = Dashboard.muted, fontSize = 12.sp, lineHeight = 22.sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, letterSpacing = 0.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (repeatTimes.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            DashboardText(
+                                "× ${repeatTimes.size}",
+                                Modifier.background(Dashboard.track, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = Dashboard.ink, fontSize = 11.sp, lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
                 }
                 if (expanded) {
                     SelectionContainer {
                         DashboardText(message, fontFamily = FontFamily.Monospace, color = Dashboard.ink,
                             fontSize = 13.sp, lineHeight = 20.sp)
                     }
+                    if (repeatTimes.isNotEmpty()) {
+                        DashboardText(
+                            "出现时间（最新在前）", Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            color = Dashboard.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyColumn(
+                            Modifier.fillMaxWidth().heightIn(max = 144.dp)
+                                .background(Dashboard.canvas, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            items(repeatTimes.size) { occurrence ->
+                                DashboardText(
+                                    repeatTimes[occurrence], Modifier.padding(vertical = 2.dp),
+                                    color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                        }
+                    }
                 } else {
                     DashboardText(message.take(256), color = Dashboard.ink, fontSize = 13.sp, lineHeight = 20.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            DashboardIcon(WcxIcons.ChevronRight, if (expanded) "折叠" else "展开",
-                Modifier.size(16.dp).rotate(if (expanded) 90f else 0f), tint = Dashboard.ink)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.width(16.dp).height(metaHeight), contentAlignment = Alignment.Center) {
+                DashboardIcon(WcxIcons.ChevronRight, if (expanded) "折叠" else "展开",
+                    Modifier.size(14.dp).rotate(if (expanded) 90f else 0f), tint = Dashboard.muted)
+            }
         }
     }
 }

@@ -280,7 +280,7 @@ private fun MainPagerScreen(
     var enabledRevision by remember { mutableIntStateOf(0) }
     // Category details stay on the navigation stack while the pager is mounted.
     // Snapshot the real switches again after a detail edit or a horizontal swipe.
-    val enabled = remember(active, pagerState.settledPage, enabledRevision) { enabledSettingsFeatures() }
+    val stats = remember(active, pagerState.settledPage, enabledRevision) { featureStatistics() }
     val search: () -> Unit = {
         scope.launch {
             query.clearText()
@@ -308,7 +308,7 @@ private fun MainPagerScreen(
                         onOpenSection = onOpenSection,
                         onOpenEnabledFeatures = onOpenEnabledFeatures,
                         onOpenModuleHealth = onOpenModuleHealth,
-                        enabled = enabled,
+                        stats = stats,
                         onFeaturesChanged = { enabledRevision++ },
                     )
                     1 -> FeaturesPager(
@@ -319,7 +319,7 @@ private fun MainPagerScreen(
                         focusSearch = focusSearch,
                         onFocused = { focusSearch = false },
                         visible = active && pagerState.settledPage == 1,
-                        enabled = enabled,
+                        stats = stats,
                         onFeaturesChanged = { enabledRevision++ },
                     )
                     2 -> ScriptsPager(

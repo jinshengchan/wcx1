@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import com.Johnny.wcx.ui.dashboard.*
-import com.Johnny.wcx.features.core.SwitchFeature
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -212,7 +211,7 @@ internal fun HomePager(
     onOpenFeatures: () -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenModuleHealth: () -> Unit,
-    enabled: List<SwitchFeature>,
+    stats: FeatureStatistics,
     onFeaturesChanged: () -> Unit,
 ) {
     val activity = LocalComponentActivity.current
@@ -286,7 +285,11 @@ internal fun HomePager(
             }
         }
         item {
-            DashboardSection("已启用 · ${enabled.size}", action = "查看全部", onAction = onOpenEnabledFeatures)
+            val enabled = stats.enabled
+            DashboardSection(
+                "已启用 · ${enabled.size}", badge = "全部 ${stats.total} 项",
+                action = "查看已启用", onAction = onOpenEnabledFeatures,
+            )
             DashboardCard {
                 if (enabled.isEmpty()) {
                     DashboardRow("暂未手动启用公开功能", WcxIcons.LayoutGrid, summary = "浏览功能分类", onClick = onOpenFeatures)

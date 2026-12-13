@@ -46,6 +46,9 @@ internal object WcxIcons {
             "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
         )
     }
+    val ChartColumn by lazy {
+        icon("chart-column", "M3 20h18", "M6 16v-5", "M12 16V4", "M18 16V8")
+    }
     val LayoutGrid by lazy {
         icon("layout-grid",
             "M4 3h5q1 0 1 1v5q0 1 -1 1h-5q-1 0 -1 -1v-5q0 -1 1 -1Z",

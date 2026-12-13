@@ -43,7 +43,6 @@ import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Arrow_back
 import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.core.FeaturesProvider
-import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.features.items.easter_egg.AprilFools
 import com.Johnny.wcx.features.items.easter_egg.isAprilFools
@@ -84,10 +83,12 @@ internal fun FeaturesPager(
     focusSearch: Boolean,
     onFocused: () -> Unit,
     visible: Boolean,
-    enabled: List<SwitchFeature>,
+    stats: FeatureStatistics,
     onFeaturesChanged: () -> Unit,
 ) {
+    val enabled = stats.enabled
     val showAprilFools = remember { LocalDate.now().isAprilFools }
+    var showStats by rememberSaveable { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -125,11 +126,18 @@ internal fun FeaturesPager(
 
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
-    BackHandler(enabled = visible && (searching || onlyEnabled)) {
+    BackHandler(enabled = visible && !showStats && (searching || onlyEnabled)) {
         if (searching) queryState.clearText() else onlyEnabled = false
     }
 
-    DashboardPage("功能", state = listState) {
+    if (showStats && visible) FeatureStatsSheet(stats, onDismiss = { showStats = false })
+    DashboardPage("功能", state = listState, actions = {
+        FeatureStatsButton {
+            focusManager.clearFocus()
+            onFeaturesChanged()
+            showStats = true
+        }
+    }) {
         item(key = "feature-search") {
             BasicTextField(
                 state = queryState,
@@ -336,7 +344,7 @@ internal fun EnabledDashboardRow(
 
 /** 分类列表里不展示的功能（各自有独立入口）。 */
 private val AI_REPLY_CHILDREN = setOf("长按智能回复", "AI 自动回复", "关键词自动回复")
-private val CATEGORY_HIDDEN_ITEMS = setOf("主题工坊", "美化首页底部导航栏") + AI_REPLY_CHILDREN
+internal val CATEGORY_HIDDEN_ITEMS = setOf("主题工坊", "美化首页底部导航栏") + AI_REPLY_CHILDREN
 
 private const val FEATURE_SEARCH_HISTORY_KEY = "feature_search_history"
 private const val FEATURE_SEARCH_HISTORY_LIMIT = 10
@@ -354,23 +362,12 @@ private fun loadFeatureSearchHistory(): List<String> = runCatching {
         .mapNotNull { (entries.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty) }
 }.getOrDefault(emptyList())
 
-internal fun enabledSettingsFeatures(): List<SwitchFeature> = FeaturesProvider.ALL_HOOK_ITEMS
-    .filterIsInstance<SwitchFeature>()
-    .filter {
-        WePrefs.containsKey(it.name) && it.configuredEnabled &&
-            SwitchFeature.SECRET_FRIEND_CATEGORY !in it.categories &&
-            it.name !in CATEGORY_HIDDEN_ITEMS && it.categories.isNotEmpty() &&
-            (it !is ClickableFeature || !it.noSwitchWidget) &&
-            (!it.underArticleAdMaster || Preferences.articleAdMasterEnabled)
-    }
-    .distinctBy { it.name }
-
 @Composable
 internal fun EnabledFeaturesScreen(
     onBack: () -> Unit,
     onOpenFeature: (category: String, feature: String) -> Unit,
 ) {
-    val features = enabledSettingsFeatures()
+    val features = featureStatistics().enabled
     MiuixListScaffold(
         title = "已启用功能",
         navigationIcon = {
