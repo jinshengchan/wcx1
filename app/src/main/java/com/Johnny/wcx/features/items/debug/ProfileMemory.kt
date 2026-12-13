@@ -1,11 +1,17 @@
 package com.Johnny.wcx.features.items.debug
 
+import android.app.AlertDialog
+import android.app.Application
 import android.os.Debug
 import android.os.Process
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.utils.WeLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Feature(name = "内存分析", categories = ["调试"], description = "分析微信内存占用组成")
 object ProfileMemory : ClickableFeature() {
@@ -15,10 +21,28 @@ object ProfileMemory : ClickableFeature() {
     override val noSwitchWidget = true
 
     override fun onClick(context: ComponentActivity) {
-        logMemorySnapshot()
+        if (context.isFinishing || context.isDestroyed) return
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("内存分析")
+            .setMessage("正在分析当前进程的内存占用…")
+            .setPositiveButton("关闭", null)
+            .show()
+        val analysis = context.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { collectMemorySnapshot() }
+                    .onSuccess { snapshot -> runCatching { WeLogger.d(TAG, "\n" + snapshot) } }
+                    .onFailure { error -> runCatching { WeLogger.e(TAG, "Memory analysis failed", error) } }
+            }
+            if (dialog.isShowing && !context.isFinishing && !context.isDestroyed) {
+                dialog.setMessage(
+                    result.getOrNull() ?: "未能读取当前进程的内存数据，请稍后重试。",
+                )
+            }
+        }
+        dialog.setOnDismissListener { analysis.cancel() }
     }
 
-    private fun logMemorySnapshot() {
+    private fun collectMemorySnapshot(): String {
         val pid = Process.myPid()
 
         // 1. Debug.MemoryInfo — detailed PSS/RSS breakdown
@@ -33,23 +57,20 @@ object ProfileMemory : ClickableFeature() {
         // 3. /proc/self/status — native RSS
         val procStatus = readProcStatus()
 
-        val snapshot = buildString {
-            appendLine("=== $TAG snapshot (pid=$pid) ===")
-            appendLine("PSS total      : ${mi.totalPss} kB")
-            appendLine("- dalvik PSS   : ${mi.dalvikPss} kB")
-            appendLine("- native PSS   : ${mi.nativePss} kB")
-            appendLine("- other PSS    : ${mi.otherPss} kB")
-            appendLine("Private dirty  : ${mi.totalPrivateDirty} kB")
-            appendLine("Private clean  : ${mi.totalPrivateClean} kB")
-            appendLine("Shared dirty   : ${mi.totalSharedDirty} kB")
-            appendLine("Heap used (RT) : $heapUsedKb kB / $heapMaxKb kB")
-            appendLine("Native VmRSS   : ${procStatus["VmRSS"]} kB")
-            appendLine("Native VmPeak  : ${procStatus["VmPeak"]} kB")
-            appendLine("Native VmSwap  : ${procStatus["VmSwap"]} kB")
-            appendLine("Threads        : ${procStatus["Threads"]}")
+        fun procMemory(key: String): String = procStatus[key]?.let { "$it kB" } ?: "未取得"
+        return buildString {
+            appendLine("当前进程：${Application.getProcessName()} (PID $pid)")
+            appendLine()
+            appendLine("总内存占用（PSS）：${mi.totalPss} kB")
+            appendLine("Java / 原生 / 其他 PSS：${mi.dalvikPss} / ${mi.nativePss} / ${mi.otherPss} kB")
+            appendLine("Java 堆已用 / 上限：$heapUsedKb / $heapMaxKb kB")
+            appendLine("常驻内存（RSS）：${procMemory("VmRSS")}")
+            appendLine("虚拟内存峰值：${procMemory("VmPeak")}")
+            appendLine("交换空间：${procMemory("VmSwap")}")
+            appendLine("私有脏页 / 干净页：${mi.totalPrivateDirty} / ${mi.totalPrivateClean} kB")
+            appendLine("共享脏页：${mi.totalSharedDirty} kB")
+            append("线程数：${procStatus["Threads"] ?: "未取得"}")
         }
-
-        WeLogger.d(TAG, "\n" + snapshot)
     }
 
     // ── /proc/self/status parser ──────────────────────────────────────────────
