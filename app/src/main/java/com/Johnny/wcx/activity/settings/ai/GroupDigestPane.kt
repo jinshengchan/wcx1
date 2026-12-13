@@ -1,20 +1,25 @@
 package com.Johnny.wcx.activity.settings.ai
 
 import android.content.Context
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Icon
+import com.Johnny.wcx.ui.dashboard.WcxIcons
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,7 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun GroupDigestPane(
+internal fun ColumnScope.GroupDigestPane(
     context: Context,
     account: String,
     selected: String?,
@@ -148,7 +153,7 @@ private fun showAddDigestGroups(
 }
 
 @Composable
-private fun GroupDigestDetail(
+private fun ColumnScope.GroupDigestDetail(
     context: Context,
     account: String,
     id: String,
@@ -174,7 +179,7 @@ private fun GroupDigestDetail(
     }
     val saved = config
     if (saved == null) {
-        WorkbenchStatus(if (loading) "正在读取群聊摘要…" else "群聊已移除或暂时无法读取。")
+        AiHint(if (loading) "正在读取群聊摘要…" else "群聊已移除或暂时无法读取。", Modifier.padding(16.dp))
         return
     }
     val name = saved.name.ifBlank { id }
@@ -271,40 +276,41 @@ private fun GroupDigestDetail(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val idle = !saving && !running
+    val latest = saved.digests.lastOrNull()
+    val history = saved.digests.asReversed().drop(1)
+    LazyColumn(Modifier.fillMaxWidth().weight(1f),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
         item {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            if (message.isNotBlank()) WorkbenchStatus(message)
-            if (!loading) {
-                val idle = !saving && !running
-                if (running) WorkbenchStatus("正在生成摘要…")
-                if (saved.lastError.isNotBlank() && !running) WorkbenchStatus(saved.lastError)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = ::runNow, enabled = idle && binding != null) { Text("生成摘要") }
-                    if (running) {
-                        TextButton(onClick = {
-                            GroupDigestRunner.cancel(id, account)
-                            revision++
-                        }, enabled = !saving) { Text("取消生成") }
+            AiPanel {
+                Row(Modifier.fillMaxWidth().clickable { managing = !managing }
+                    .heightIn(min = 87.dp).padding(start = 18.dp, end = 14.dp, top = 13.dp, bottom = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AiAvatar(saved.avatarUrl, group = true)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(name, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        when {
+                            saved.enabled && authorized -> {
+                                val next = saved.nextRunAt(System.currentTimeMillis())
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    AiChip("每 ${intervalLabel(saved.intervalMinutes)}", AiTint.GREEN, compact = true)
+                                    AiHint("下次 ${aiTimestamp(next)}")
+                                }
+                            }
+                            saved.enabled -> AiHint("定时已暂停。请选择模型并重新确认。")
+                            else -> AiHint("定时已关闭")
+                        }
                     }
+                    Icon(WcxIcons.Clock3, if (managing) "收起群聊设置" else "定时、工作群与管理", Modifier.size(22.dp))
                 }
-                if (binding == null) WorkbenchStatus("请在「助手设置 → 模型管理」选择群聊摘要模型。")
-                TextButton(onClick = { managing = !managing }) {
-                    Text(if (managing) "收起群聊设置" else "定时、工作群与管理")
-                }
-                if (managing) FrequencyChoice(saved.intervalMinutes, idle && (!saved.enabled || binding != null)) { minutes ->
-                    if (saved.enabled) enableSchedule(minutes) else changeSchedule(false, minutes)
-                }
-                when {
-                    saved.enabled && authorized ->
-                        WorkbenchStatus("定时已开启 · 下次 ${timeLabel(saved.nextRunAt(System.currentTimeMillis()))}")
-                    saved.enabled -> WorkbenchStatus("定时已暂停。请选择模型并重新确认。")
-                    else -> WorkbenchStatus("定时已关闭")
-                }
-                if (managing) {
+                if (managing) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    HorizontalDivider(color = AiTone.line)
+                    if (saved.enabled && authorized) AiHint("下次 ${timeLabel(saved.nextRunAt(System.currentTimeMillis()))}")
+                    FrequencyChoice(saved.intervalMinutes, idle && (!saved.enabled || binding != null)) { minutes ->
+                        if (saved.enabled) enableSchedule(minutes) else changeSchedule(false, minutes)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (!saved.enabled || !authorized) {
                             TextButton(enabled = idle && binding != null, onClick = { enableSchedule(saved.intervalMinutes) }) {
@@ -319,19 +325,32 @@ private fun GroupDigestDetail(
                     }
                     AiWorkGroupSettings(context, account, saved)
                     TextButton(enabled = !saving, onClick = ::removeGroup) { Text("移除群聊") }
-                } else if (saved.workGroup) WorkGroupReportButton(context, account, saved)
+                }
+            }
+            if (!managing && saved.workGroup) WorkGroupReportButton(context, account, saved)
+            if (message.isNotBlank()) WorkbenchStatus(message)
+            if (running) WorkbenchStatus("正在生成摘要…")
+            if (saved.lastError.isNotBlank() && !running) WorkbenchStatus(saved.lastError)
+            if (binding == null) WorkbenchStatus("请在「助手设置 → 模型配置」选择群聊摘要模型。")
+            AiHeading("最新摘要") { if (latest != null) AiHint(aiTimestamp(latest.createdAt, labelToday = true)) }
+        }
+        if (latest == null) item {
+            AiPanel { AiHint("暂无摘要", Modifier.padding(18.dp)) }
+        } else item(key = latest.id) {
+            DigestCard(context, account, saved.groupId, latest, latest = true)
+        }
+        if (history.isNotEmpty()) {
+            item { AiHeading("历史摘要") }
+            itemsIndexed(history, key = { _, digest -> digest.id }) { index, digest ->
+                DigestCard(context, account, saved.groupId, digest, first = index == 0, last = index == history.lastIndex)
             }
         }
-        if (!loading) {
-            item {
-                HorizontalDivider()
-                Text("最新与历史摘要", style = MaterialTheme.typography.titleSmall)
-                if (saved.digests.isEmpty()) WorkbenchStatus("暂无摘要")
-            }
-            items(saved.digests.asReversed(), key = { it.id }) { digest ->
-                DigestCard(context, account, saved.groupId, digest)
-            }
-        }
+    }
+    AiActions {
+        if (running) AiAction("取消生成", Modifier.fillMaxWidth(), icon = WcxIcons.X, enabled = !saving, secondary = true) {
+            GroupDigestRunner.cancel(id, account)
+            revision++
+        } else AiAction("生成新摘要", Modifier.fillMaxWidth(), enabled = idle && binding != null, onClick = ::runNow)
     }
 }
 
@@ -381,39 +400,71 @@ private fun FrequencyChoice(current: Int, enabled: Boolean, choose: (Int) -> Uni
 }
 
 @Composable
-internal fun DigestCard(context: Context, account: String, groupId: String, digest: GroupDigest) {
-    var expanded by remember(digest.id) { mutableStateOf(false) }
-    val content: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(digest.headline, style = MaterialTheme.typography.titleSmall)
-            WorkbenchStatus(timeLabel(digest.createdAt) + if (digest.manual) " · 手动" else "")
-            WorkbenchStatus("${timeLabel(digest.fromSec * 1000L)} 至 ${timeLabel(digest.toSec * 1000L)} · ${digest.messageCount} 条")
-            if (expanded) {
-                if (digest.points.isNotEmpty()) {
-                    Text("要点", style = MaterialTheme.typography.labelLarge)
-                    digest.points.forEach { Text("• $it") }
+internal fun DigestCard(
+    context: Context, account: String, groupId: String, digest: GroupDigest,
+    latest: Boolean = false, first: Boolean = true, last: Boolean = true,
+) {
+    var expanded by remember(digest.id, latest) { mutableStateOf(false) }
+    AiPanel(first = first, last = last) {
+        if (!first) AiDivider()
+        if (!latest) {
+            AiLink(digest.headline, WcxIcons.FileText, trailing = aiTimestamp(digest.createdAt), minHeight = 63.dp) {
+                expanded = !expanded
+            }
+        }
+        if (latest || expanded) {
+            Column(Modifier.fillMaxWidth().then(
+                if (latest) Modifier.clickable(onClickLabel = "摘要详情与分享") { expanded = !expanded } else Modifier
+            ).padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                if (latest) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(WcxIcons.Sparkles, null, Modifier.size(20.dp), AiTint.BLUE.ink)
+                    Text(digest.headline, fontSize = 16.sp, lineHeight = 24.sp,
+                        fontWeight = FontWeight.Bold, color = AiTint.BLUE.ink)
+                }
+                digest.points.forEachIndexed { index, point ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AiChip((index + 1).toString(), AiTint.BLUE, compact = true)
+                        Text(point, fontSize = 15.sp, lineHeight = 26.sp)
+                    }
                 }
                 if (digest.todos.isNotEmpty()) {
-                    Text("待办", style = MaterialTheme.typography.labelLarge)
-                    digest.todos.forEach { Text("• $it") }
+                    HorizontalDivider(color = AiTone.line)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(WcxIcons.ListChecks, null, Modifier.size(20.dp))
+                        Text("待办事项", Modifier.weight(1f), fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+                        AiChip("${digest.todos.size} 项", AiTint.GREEN, compact = true)
+                    }
+                    val color = AiTint.GREEN.ink
+                    digest.todos.forEach { task ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                            Canvas(Modifier.padding(top = 5.dp).size(15.dp)) {
+                                drawCircle(color, radius = size.minDimension / 2 - 1.dp.toPx(), style = Stroke(1.2.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))))
+                            }
+                            Text(task, fontSize = 15.sp, lineHeight = 25.sp)
+                        }
+                    }
                 }
                 digest.workProgress?.let {
                     Text("当时的工作进度", style = MaterialTheme.typography.labelLarge)
                     Text(it.displayText())
                 }
-                val shareText = remember(digest) { buildString {
-                    if (digest.points.isNotEmpty()) appendLine("要点").appendLine(digest.points.joinToString("\n") { "• $it" })
-                    if (digest.todos.isNotEmpty()) appendLine("待办").appendLine(digest.todos.joinToString("\n") { "• $it" })
-                    digest.workProgress?.let { appendLine("当时的工作进度").appendLine(it.displayText()) }
-                }.ifBlank { digest.headline } }
-                AiShareImageButton(context, account, digest.headline, shareText, timeLabel(digest.createdAt)) {
-                    com.Johnny.wcx.ai.AiAssistantTools.visible(groupId)
+                if (digest.sampled) WorkbenchStatus("消息较多，本条摘要按最近的部分消息生成。")
+                if (expanded) {
+                    AiHint(timeLabel(digest.createdAt) + if (digest.manual) " · 手动" else "")
+                    AiHint("${timeLabel(digest.fromSec * 1000L)} 至 ${timeLabel(digest.toSec * 1000L)} · ${digest.messageCount} 条")
+                    val shareText = remember(digest) { buildString {
+                        if (digest.points.isNotEmpty()) appendLine("要点").appendLine(digest.points.joinToString("\n") { "• $it" })
+                        if (digest.todos.isNotEmpty()) appendLine("待办").appendLine(digest.todos.joinToString("\n") { "• $it" })
+                        digest.workProgress?.let { appendLine("当时的工作进度").appendLine(it.displayText()) }
+                    }.ifBlank { digest.headline } }
+                    AiShareImageButton(context, account, digest.headline, shareText, timeLabel(digest.createdAt)) {
+                        com.Johnny.wcx.ai.AiAssistantTools.visible(groupId)
+                    }
                 }
             }
-            if (digest.sampled) WorkbenchStatus("消息较多，本条摘要按最近的部分消息生成。")
         }
     }
-    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) { content() }
 }
 
 internal fun intervalLabel(minutes: Int): String = when {

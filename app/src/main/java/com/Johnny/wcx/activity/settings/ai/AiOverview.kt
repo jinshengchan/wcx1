@@ -2,25 +2,16 @@ package com.Johnny.wcx.activity.settings.ai
 
 import android.content.Context
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import coil3.compose.AsyncImage
-import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.outlined.Person
-import com.composables.icons.materialsymbols.outlined.Wand_stars
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Badge
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Icon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.WcxIcons
+import com.Johnny.wcx.ai.group.GroupDigestStore
+import java.time.LocalDate
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
@@ -53,6 +44,8 @@ import kotlinx.coroutines.withContext
 private data class OverviewSnapshot(
     val friends: List<AiProfileSummary>,
     val events: Map<String, List<AiFriendEvent>>,
+    val day: LocalDate,
+    val eventCount: Int,
 )
 
 internal fun AiProfileSummary.overviewName(): String = remark.ifBlank { nickname.ifBlank { wxId } }
@@ -65,15 +58,17 @@ internal fun AiOverviewSections(
     onGroup: (GroupDigestSummary) -> Unit,
 ) {
     var todayOpen by remember(account) { mutableStateOf(false) }
-    var friendsOpen by remember(account) { mutableStateOf(true) }
-    var groupsOpen by remember(account) { mutableStateOf(true) }
-    var inactiveOpen by remember(account) { mutableStateOf(false) }
+    var friendsOpen by remember(account) { mutableStateOf(false) }
+    var groupsOpen by remember(account) { mutableStateOf(false) }
     val overview by produceState<OverviewSnapshot?>(null, account) {
         while (true) {
             value = withContext(Dispatchers.IO) {
+                val day = LocalDate.now()
+                val events = AiFriendEvents.overview(account)
+                val friends = AiProfileStore.loadIndex(account).profiles.filter { AiAssistantTools.visible(it.wxId) }
                 OverviewSnapshot(
-                    AiProfileStore.loadIndex(account).profiles.filter { AiAssistantTools.visible(it.wxId) },
-                    AiFriendEvents.overview(account),
+                    friends.sortedByDescending { events[it.wxId]?.firstOrNull()?.at ?: 0L },
+                    events, day, events.values.sumOf { list -> list.count { it.recordedOn(day) } },
                 ).takeIf { AiConfig.isMasterEnabled && AiProfileStore.isCurrentAccount(account) }
             }
             delay(1500)
@@ -85,48 +80,65 @@ internal fun AiOverviewSections(
         WorkbenchStatus("正在读取总览…")
         return
     }
-    val (active, inactive) = snapshot.friends.partition { it.autoReplyEnabled }
-    val friendUnread = snapshot.events.values.sumOf { items -> items.count { !it.read } }
-    val groupUnread = groups.orEmpty().sumOf { it.unread }
-    LazyColumn(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    val friends = if (friendsOpen) snapshot.friends else snapshot.friends.filter { it.autoReplyEnabled }.take(2)
+    val sortedGroups = remember(groups) { groups.orEmpty().sortedByDescending { it.lastDigestAt } }
+    val shownGroups = if (groupsOpen) sortedGroups else sortedGroups.take(3)
+    // Count actual reports, not groups. Re-read only when a digest timestamp or the date changes.
+    val updates = remember(sortedGroups) { sortedGroups.associate { it.groupId to it.lastDigestAt } }
+    val reportCount by produceState<Int?>(null, account, updates, snapshot.day) {
+        value = withContext(Dispatchers.IO) {
+            updates.entries.sumOf { (id, at) ->
+                if (at <= 0L || aiDate(at) != snapshot.day || !AiAssistantTools.visible(id)) 0
+                else GroupDigestStore.readConfig(id, account)?.digests.orEmpty().count { aiDate(it.createdAt) == snapshot.day }
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
-            Card(
-                onClick = { todayOpen = !todayOpen },
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("今日概览", style = MaterialTheme.typography.titleLarge)
-                        Text(if (todayOpen) "收起今日记录" else "查看已保存的记录与待办")
-                    }
-                    Icon(MaterialSymbols.Outlined.Wand_stars, null, Modifier.size(36.dp))
-                }
+            TodayBanner(snapshot.day, "${snapshot.eventCount} 条好友动态 · ${reportCount ?: "…"} 份群摘要", todayOpen) {
+                todayOpen = !todayOpen
             }
         }
-        if (todayOpen) item { TodayOverview(context, account) }
-        item { OverviewHeading(if (friendUnread == 0) "好友动态" else "好友动态 · $friendUnread 未读", friendsOpen) { friendsOpen = !friendsOpen } }
-        if (friendsOpen) {
-            if (snapshot.friends.isEmpty()) item { WorkbenchStatus("可在 AI 助手的「好友」中添加档案。") }
-            items(active, key = { it.wxId }) { friend -> OverviewFriend(friend, snapshot.events[friend.wxId].orEmpty(), onFriend) }
-            if (inactive.isNotEmpty()) {
-                item { OverviewHeading("未开启自动回复 · ${inactive.size} 人", inactiveOpen) { inactiveOpen = !inactiveOpen } }
-                if (inactiveOpen) items(inactive, key = { it.wxId }) { friend ->
-                    OverviewFriend(friend, snapshot.events[friend.wxId].orEmpty(), onFriend)
-                }
+        if (todayOpen) item {
+            AiPanel(Modifier.padding(top = 12.dp)) {
+                Column(Modifier.padding(16.dp)) { TodayOverview(context, account) }
             }
         }
-        item { OverviewHeading(if (groupUnread == 0) "群聊摘要" else "群聊摘要 · $groupUnread 未读", groupsOpen) { groupsOpen = !groupsOpen } }
-        if (groupsOpen) {
-            val currentGroups = groups
-            when {
-                currentGroups == null -> item { WorkbenchStatus("正在读取群聊…") }
-                currentGroups.isEmpty() -> item { WorkbenchStatus("可在 AI 助手的「群聊」中添加群聊。") }
-                else -> digestGroupItems(currentGroups, onSelect = onGroup)
+        item { OverviewHeading("好友动态", friendsOpen) { friendsOpen = !friendsOpen } }
+        if (friends.isEmpty()) item {
+            AiPanel {
+                AiHint(if (snapshot.friends.isEmpty()) "可在「好友」中添加档案。" else "未开启自动回复，点「全部」查看已有档案。",
+                    Modifier.padding(16.dp))
             }
+        }
+        itemsIndexed(friends, key = { _, f -> "friend:${f.wxId}" }) { index, friend ->
+            val events = snapshot.events[friend.wxId].orEmpty()
+            val event = events.firstOrNull()
+            val tag = event?.title?.substringBefore('：')?.takeIf { it.length in 1..4 && event.detail.isNotBlank() }
+            OverviewItem(
+                first = index == 0, last = index == friends.lastIndex, name = friend.overviewName(),
+                avatar = friend.avatarUrl, group = false, unread = events.count { !it.read },
+                timestamp = event?.let { aiTimestamp(it.at, snapshot.day) }.orEmpty(),
+                detail = event?.let { if (tag != null) it.detail else it.title }
+                    ?: if (friend.autoReplyEnabled) "暂无重要事件" else "自动回复已关闭",
+                badge = if (!friend.autoReplyEnabled) "已关闭" else tag,
+                tint = if (index % 2 == 0) AiTint.ORANGE else AiTint.GREEN,
+            ) { onFriend(friend) }
+        }
+        item { OverviewHeading("群聊摘要", groupsOpen) { groupsOpen = !groupsOpen } }
+        if (shownGroups.isEmpty()) item {
+            AiPanel {
+                AiHint(if (groups == null) "正在读取群聊…" else "可在「群聊」中添加群聊。", Modifier.padding(16.dp))
+            }
+        }
+        itemsIndexed(shownGroups, key = { _, g -> "group:${g.groupId}" }) { index, group ->
+            val status = listOfNotNull(group.workTask.takeIf { it.isNotBlank() }, group.workPercent?.let { "$it%" })
+            OverviewItem(
+                first = index == 0, last = index == shownGroups.lastIndex,
+                name = group.name.ifBlank { group.groupId }, avatar = group.avatarUrl, group = true,
+                unread = group.unread, timestamp = if (group.lastDigestAt > 0L) aiTimestamp(group.lastDigestAt, snapshot.day) else "",
+                detail = group.lastHeadline.ifBlank { group.statusLabel() }, progress = status.joinToString(" · "),
+            ) { onGroup(group) }
         }
     }
 }
@@ -194,36 +206,41 @@ private fun TodayOverview(context: Context, account: String) {
 
 @Composable
 private fun OverviewHeading(title: String, expanded: Boolean, toggle: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
-        Text(if (expanded) "▴" else "▾")
+    AiHeading(title) {
+        Row(Modifier.clickable(onClick = toggle).heightIn(min = 48.dp).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (expanded) "收起" else "全部", color = AiTint.BLUE.ink, fontSize = 14.sp)
+            Icon(WcxIcons.ChevronRight, null, Modifier.size(15.dp), tint = AiTint.BLUE.ink)
+        }
     }
 }
 
 @Composable
-private fun OverviewFriend(friend: AiProfileSummary, events: List<AiFriendEvent>, onSelect: (AiProfileSummary) -> Unit) {
-    OutlinedCard(onClick = { onSelect(friend) }, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (friend.avatarUrl.isBlank()) {
-                Icon(MaterialSymbols.Outlined.Person, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
-            } else {
-                AsyncImage(model = friend.avatarUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(40.dp).clip(CircleShape))
+private fun OverviewItem(
+    first: Boolean, last: Boolean, name: String, avatar: String, group: Boolean, unread: Int,
+    timestamp: String, detail: String, badge: String? = null, tint: AiTint = AiTint.BLUE,
+    progress: String = "", onClick: () -> Unit,
+) {
+    AiPanel(first = first, last = last) {
+        if (!first) AiDivider(74.dp)
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 75.dp)
+            .padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AiAvatar(avatar, group, unread)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text(name, Modifier.weight(1f, fill = false), fontSize = 16.sp, lineHeight = 22.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (badge != null) AiChip(badge, tint, compact = true)
+                    }
+                    if (timestamp.isNotBlank()) AiHint(timestamp, Modifier.padding(start = 6.dp))
+                }
+                Text(detail, color = AiTone.hint, fontSize = 14.sp, lineHeight = 21.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                if (progress.isNotBlank()) AiHint(progress, lines = 2)
             }
-            Column(Modifier.weight(1f)) {
-                Text(friend.overviewName(), style = MaterialTheme.typography.titleSmall)
-                WorkbenchStatus(events.firstOrNull()?.title ?: if (friend.autoReplyEnabled) "暂无重要事件" else "自动回复已关闭")
-            }
-            val unread = events.count { !it.read }
-            if (unread > 0) Badge { Text(unread.toString()) }
         }
     }
 }

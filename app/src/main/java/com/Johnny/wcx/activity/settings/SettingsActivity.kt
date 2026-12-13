@@ -1,27 +1,30 @@
 package com.Johnny.wcx.activity.settings
 
 import android.os.Bundle
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.Johnny.wcx.ui.dashboard.*
+import com.Johnny.wcx.ui.utils.theme.ThemeSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,57 +48,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.outlined.Account_circle
-import com.composables.icons.materialsymbols.outlined.Add_circle
-import com.composables.icons.materialsymbols.outlined.Article
-import com.composables.icons.materialsymbols.outlined.Bug_report
-import com.composables.icons.materialsymbols.outlined.Call
-import com.composables.icons.materialsymbols.outlined.Camera
-import com.composables.icons.materialsymbols.outlined.Chat
-import com.composables.icons.materialsymbols.outlined.Checklist
-import com.composables.icons.materialsymbols.outlined.Comedy_mask
-import com.composables.icons.materialsymbols.outlined.Contact_page
-import com.composables.icons.materialsymbols.outlined.Contacts
-import com.composables.icons.materialsymbols.outlined.Home
-import com.composables.icons.materialsymbols.outlined.Imagesearch_roller
-import com.composables.icons.materialsymbols.outlined.Movie
-import com.composables.icons.materialsymbols.outlined.Newspaper
-import com.composables.icons.materialsymbols.outlined.Notifications
-import com.composables.icons.materialsymbols.outlined.Package_2
-import com.composables.icons.materialsymbols.outlined.Payments
 import com.composables.icons.materialsymbols.outlined.Settings
-import com.composables.icons.materialsymbols.outlined.Terminal
-import com.composables.icons.materialsymbols.outlined.Tune
-import com.composables.icons.materialsymbols.outlined.Wand_stars
-import com.composables.icons.materialsymbols.outlinedfilled.Article
-import com.composables.icons.materialsymbols.outlinedfilled.Home
-import com.composables.icons.materialsymbols.outlinedfilled.Settings
-import com.composables.icons.materialsymbols.outlinedfilled.Tune
 import com.Johnny.wcx.features.core.BaseFeature
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.preferences.WePrefs
-import com.Johnny.wcx.ui.content.FloatingBottomBar
-import com.Johnny.wcx.ui.content.FloatingBottomBarDefaults
-import com.Johnny.wcx.ui.content.FloatingBottomBarItem
 import com.Johnny.wcx.ui.content.MiuixStackNavigator
 import com.Johnny.wcx.ui.content.liquid.vibrancy
 import com.Johnny.wcx.ui.utils.CommonContextWrapper
 import com.Johnny.wcx.ui.utils.theme.ModuleTheme
-import com.Johnny.wcx.ui.style.GradientIcon
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.launch
@@ -118,8 +88,6 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import androidx.compose.material3.Icon as M3Icon
-import androidx.compose.material3.Text as M3Text
 import androidx.compose.ui.draw.clipToBounds
 
 val LocalComponentActivity = staticCompositionLocalOf<ComponentActivity> { error("not provided") }
@@ -156,37 +124,37 @@ class SettingsActivity : ComponentActivity() {
 // 设置页搜索会显式排除该分类（见 FeaturesPager），避免随便搜一个词就把密友功能暴露出来。
 internal val FEATURE_GROUPS = listOf(
     "沟通与消息" to listOf(
-        "聊天" to MaterialSymbols.Outlined.Chat,
-        "联系人与群组" to MaterialSymbols.Outlined.Contacts,
-        "朋友圈" to MaterialSymbols.Outlined.Camera,
-        "音视频通话" to MaterialSymbols.Outlined.Call,
-        "通知" to MaterialSymbols.Outlined.Notifications,
+        "聊天" to WcxIcons.MessagesSquare,
+        "联系人与群组" to WcxIcons.UsersRound,
+        "朋友圈" to WcxIcons.Aperture,
+        "音视频通话" to WcxIcons.Phone,
+        "通知" to WcxIcons.Bell,
     ),
     "内容与服务" to listOf(
-        "红包与支付" to MaterialSymbols.Outlined.Payments,
-        "公众号" to MaterialSymbols.Outlined.Newspaper,
-        "小程序" to MaterialSymbols.Outlined.Package_2,
-        "视频号" to MaterialSymbols.Outlined.Movie,
-        "娱乐" to MaterialSymbols.Outlined.Comedy_mask,
+        "红包与支付" to WcxIcons.Wallet,
+        "公众号" to WcxIcons.Newspaper,
+        "小程序" to WcxIcons.Blocks,
+        "视频号" to WcxIcons.Clapperboard,
+        "娱乐" to WcxIcons.Gamepad2,
     ),
     "外观与个人" to listOf(
-        "界面美化" to MaterialSymbols.Outlined.Imagesearch_roller,
-        "个人资料" to MaterialSymbols.Outlined.Account_circle,
-        "首页右上角菜单" to MaterialSymbols.Outlined.Add_circle,
-        "联系人详情页面" to MaterialSymbols.Outlined.Contact_page,
+        "界面美化" to WcxIcons.Palette,
+        "个人资料" to WcxIcons.UserRound,
+        "首页右上角菜单" to WcxIcons.CirclePlus,
+        "联系人详情页面" to WcxIcons.Contact,
     ),
     "系统与工具" to listOf(
-        "系统与隐私" to MaterialSymbols.Outlined.Wand_stars,
-        "批量操作" to MaterialSymbols.Outlined.Checklist,
-        "脚本 (JS)" to MaterialSymbols.Outlined.Terminal,
-        "脚本 (Java)" to MaterialSymbols.Outlined.Terminal,
-        "调试" to MaterialSymbols.Outlined.Bug_report,
-        "密友功能" to MaterialSymbols.Outlined.Contacts,
+        "系统与隐私" to WcxIcons.ShieldCheck,
+        "批量操作" to WcxIcons.ListChecks,
+        "脚本 (JS)" to WcxIcons.Braces,
+        "脚本 (Java)" to WcxIcons.FileCode,
+        "调试" to WcxIcons.Bug,
+        "密友功能" to WcxIcons.UsersRound,
     ),
 )
 
 // ---------------------------------------------------------------------------
-//  Root: five-tab pager + floating bottom bar, with category drill-down
+//  Root: five-tab pager + docked bottom bar, with category drill-down
 // ---------------------------------------------------------------------------
 
 /** Navigation targets for the Settings activity's stack. */
@@ -234,6 +202,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
     MiuixStackNavigator(stack = stack, onExitRoot = onFinish) { screen, push, pop ->
         when (screen) {
             SettingsNavTarget.Main -> MainPagerScreen(
+                active = stack.lastOrNull() == SettingsNavTarget.Main,
                 onOpenCategory = { push(SettingsNavTarget.Category(it)) },
                 onOpenFeature = { category, feature -> push(SettingsNavTarget.Category(category, feature)) },
                 onOpenSection = { push(SettingsNavTarget.Section(it)) },
@@ -291,6 +260,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
 
 @Composable
 private fun MainPagerScreen(
+    active: Boolean,
     onOpenCategory: (String) -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenFeature: (String, String) -> Unit,
@@ -303,132 +273,84 @@ private fun MainPagerScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { TAB_ITEMS.size })
     val featureList = rememberLazyListState()
-    val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
     val scope = rememberCoroutineScope()
-    val backdrop = rememberLayerBackdrop()
-    val barBottomPadding = 12.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val haptic = LocalHapticFeedback.current
+    val query = rememberTextFieldState()
+    var focusSearch by remember { mutableStateOf(false) }
+    var enabledRevision by remember { mutableIntStateOf(0) }
+    // Category details stay on the navigation stack while the pager is mounted.
+    // Snapshot the real switches again after a detail edit or a horizontal swipe.
+    val enabled = remember(active, pagerState.settledPage, enabledRevision) { enabledSettingsFeatures() }
+    val search: () -> Unit = {
+        scope.launch {
+            query.clearText()
+            pagerState.animateScrollToPage(1)
+            featureList.scrollToItem(0)
+            focusSearch = true
+        }
+    }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MiuixTheme.colorScheme.background),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(backdrop),
+    CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
+        Column(
+            Modifier.fillMaxSize().background(Dashboard.canvas)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .imePadding(),
         ) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 key = { it },
             ) { page ->
                 when (page) {
                     0 -> HomePager(
-                        onOpenFeatures = {
-                            scope.launch {
-                                pagerState.animateScrollToPage(1)
-                                featureList.scrollToItem(0)
-                            }
-                        },
+                        onOpenFeatures = search,
                         onOpenFeature = onOpenFeature,
                         onOpenSection = onOpenSection,
                         onOpenEnabledFeatures = onOpenEnabledFeatures,
                         onOpenModuleHealth = onOpenModuleHealth,
+                        enabled = enabled,
+                        onFeaturesChanged = { enabledRevision++ },
                     )
-                    1 -> FeaturesPager(onOpenCategory, onOpenEnabledFeatures, featureList)
+                    1 -> FeaturesPager(
+                        onOpenCategory = onOpenCategory,
+                        onOpenFeature = onOpenFeature,
+                        listState = featureList,
+                        queryState = query,
+                        focusSearch = focusSearch,
+                        onFocused = { focusSearch = false },
+                        visible = active && pagerState.settledPage == 1,
+                        enabled = enabled,
+                        onFeaturesChanged = { enabledRevision++ },
+                    )
                     2 -> ScriptsPager(
                         onOpenMarket = onOpenScriptMarket,
                         onOpenManager = onOpenScriptManager,
                         onOpenDiagnostics = onOpenScriptDiagnostics,
                         onOpenFaq = onOpenScriptFaq,
+                        onOpenCategory = onOpenCategory,
+                        onSearch = search,
                     )
                     3 -> LogsPager()
-                    else -> SettingsPager(onOpenSection, onOpenModuleHealth)
+                    else -> SettingsPager(onOpenSection, onOpenModuleHealth, search)
                 }
             }
-        }
-
-        val haptic = LocalHapticFeedback.current
-
-        FloatingBottomBar(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(bottom = barBottomPadding),
-            selectedIndex = { pagerState.targetPage },
-            // Track the pager's fractional scroll 1:1 during a finger swipe; a tab *tap*
-            // (programmatic animateScrollToPage, isDragged == false) springs the pill across
-            // with the press/glass bulge instead of a flat translate.
-            progress = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
-            isTracking = { isDragged },
-            onSelected = { scope.launch { pagerState.animateScrollToPage(it) } },
-            backdrop = backdrop,
-            tabsCount = TAB_ITEMS.size,
-            isBlurEnabled = true,
-            colors = FloatingBottomBarDefaults.colors(
-                containerColor = MiuixTheme.colorScheme.surfaceContainer,
-                indicatorColor = MiuixTheme.colorScheme.primary,
-                contentColor = MiuixTheme.colorScheme.onSurfaceSecondary,
-                activeContentColor = MiuixTheme.colorScheme.primary,
-            ),
-        ) {
-            // Key the fill crossfade to targetPage (same driver as the pill), not
-            // settledPage — settledPage only updates when animateScrollToPage fully
-            // finishes, so the icon would fill a beat after the pill has arrived.
-            val target = pagerState.targetPage
-            val tabWidth = ((LocalConfiguration.current.screenWidthDp - 40) / TAB_ITEMS.size).coerceIn(48, 76).dp
-            TAB_ITEMS.forEachIndexed { index, item ->
-                FloatingBottomBarItem(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        scope.launch { pagerState.animateScrollToPage(index) }
-                    },
-                    modifier = Modifier.defaultMinSize(minWidth = tabWidth),
-                ) {
-                    Crossfade(
-                        targetState = index == target,
-                        animationSpec = tween(200),
-                        label = "navIcon",
-                    ) { selected ->
-                        if (selected) GradientIcon(
-                            imageVector = item.filled,
-                            contentDescription = null,
-                            size = 24.dp,
-                        ) else M3Icon(
-                            imageVector = item.outlined,
-                            contentDescription = null,
-                        )
-                    }
-                    M3Text(
-                        text = item.label,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Visible
-                    )
-                }
+            DashboardNav(TAB_ITEMS, pagerState.targetPage) { index ->
+                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                scope.launch { pagerState.animateScrollToPage(index) }
             }
         }
     }
 }
 
-private data class NavItem(val label: String, val outlined: ImageVector, val filled: ImageVector)
-
 private val TAB_ITEMS = listOf(
-    NavItem("主页", MaterialSymbols.Outlined.Home, MaterialSymbols.OutlinedFilled.Home),
-    NavItem("功能", MaterialSymbols.Outlined.Tune, MaterialSymbols.OutlinedFilled.Tune),
-    NavItem("脚本", MaterialSymbols.Outlined.Terminal, MaterialSymbols.Outlined.Terminal),
-    NavItem("日志", MaterialSymbols.Outlined.Article, MaterialSymbols.OutlinedFilled.Article),
-    NavItem("设置", MaterialSymbols.Outlined.Settings, MaterialSymbols.OutlinedFilled.Settings),
+    "主页" to WcxIcons.House,
+    "功能" to WcxIcons.LayoutGrid,
+    "脚本" to WcxIcons.SquareTerminal,
+    "日志" to WcxIcons.ScrollText,
+    "设置" to WcxIcons.Settings,
 )
 
-/** Bottom padding so scrollable content clears the floating bar. */
+/** Secondary screens still use the original inset-aware scaffold. */
 val CONTENT_BOTTOM_INSET = 88.dp
 
 // ---------------------------------------------------------------------------

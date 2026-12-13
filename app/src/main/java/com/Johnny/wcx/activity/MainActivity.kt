@@ -1,6 +1,14 @@
 package com.Johnny.wcx.activity
 
 import android.content.ComponentName
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.*
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,22 +28,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,7 +45,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -53,12 +53,6 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Chat
-import com.composables.icons.materialsymbols.outlined.Open_in_new
-import com.composables.icons.materialsymbols.outlined.Settings
-import com.composables.icons.materialsymbols.outlinedfilled.Check_circle
-import com.composables.icons.materialsymbols.outlinedfilled.Info
-import com.composables.icons.materialsymbols.outlinedfilled.More_vert
-import com.composables.icons.materialsymbols.outlinedfilled.Warning
 import com.topjohnwu.superuser.Shell
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.constants.PackageNames
@@ -67,7 +61,6 @@ import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.constants.WeChatVersions
 import com.Johnny.wcx.ui.content.Button
 import com.Johnny.wcx.ui.content.DefaultColumn
-import com.Johnny.wcx.ui.content.IconButton
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.GitHubIcon
 import com.Johnny.wcx.ui.utils.theme.darkScheme
@@ -142,7 +135,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AppContent(resultLauncher: ActivityResultLauncher<String>, onUrlClick: (String) -> Unit) {
-        val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        var showBuildInfo by remember { mutableStateOf(false) }
 
         var showMenu by remember { mutableStateOf(false) }
         var showAboutDialog by remember { mutableStateOf(false) }
@@ -206,205 +199,98 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = BuildConfig.TAG,
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Text(
-                                text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
-                            .copy(alpha = 0.9f)
-                    ),
-                    actions = {
-                        IconButton(onClick = { showMenu = !showMenu }) {
-                            Icon(
-                                MaterialSymbols.OutlinedFilled.More_vert,
-                                contentDescription = "Menu"
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("设置宿主包名") },
-                                onClick = {
-                                    showMenu = false
-                                    showModifyHostPkgNameDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("修复模块加载") },
-                                onClick = {
-                                    showMenu = false
-                                    showConfirmDeleteTinkerDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("清除模块数据") },
-                                onClick = {
-                                    showMenu = false
-                                    showConfirmDeleteModuleDataDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("反编译 BeanShell 快照") },
-                                onClick = {
-                                    showMenu = false
-                                    resultLauncher.launch("*/*")
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (isLauncherIconEnabled) "隐藏桌面图标" else "显示桌面图标") },
-                                onClick = {
-                                    showMenu = false
-                                    val componentName = ComponentName(
-                                        this@MainActivity,
-                                        "${PackageNames.MODULE}.activity.MainActivityAlias"
-                                    )
-                                    val newState = !isLauncherIconEnabled
-                                    componentName.setEnabled(this@MainActivity, newState)
-                                    isLauncherIconEnabled = newState
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("关于") },
-                                onClick = {
-                                    showMenu = false
-                                    showAboutDialog = true
-                                }
-                            )
-                        }
-                    },
-                    scrollBehavior = scrollBehavior
-                )
-            }
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .padding(innerPadding)
-                    .padding(top = 16.dp)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // The activation card relies on the libxposed service, which is only
-                // bound when the module ships the libxposed entry point (standard flavor).
-                if (BuildConfig.HAS_LIBXPOSED_ENTRY) {
-                    val activationState = rememberActivationState()
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = activationState.color),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .shadow(4.dp, RoundedCornerShape(16.dp))
+        // A legacy build has no libxposed service; don't invent an activation state.
+        val activation = if (BuildConfig.HAS_LIBXPOSED_ENTRY) rememberActivationState() else null
+        Column(
+            Modifier.fillMaxSize().background(Dashboard.canvas).safeDrawingPadding(),
+        ) {
+            DashboardHeader("独立应用", onBack = { finish() }) {
+                Box {
+                    DashboardButton(WcxIcons.Ellipsis, "更多操作", { showMenu = !showMenu })
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (activationState.isActivated) MaterialSymbols.OutlinedFilled.Check_circle else MaterialSymbols.OutlinedFilled.Warning,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column {
-                                Text(
-                                    text = activationState.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = activationState.desc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
+                        DropdownMenuItem(
+                            text = { Text("设置宿主包名") },
+                            onClick = {
+                                showMenu = false
+                                showModifyHostPkgNameDialog = true
                             }
-                        }
-                    }
-                }
-
-                ElevatedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(4.dp, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                MaterialSymbols.OutlinedFilled.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Text("构建信息", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        InfoItem("构建提交哈希", BuildConfig.COMMIT_HASH.ifEmpty { "未知" })
-                        Spacer(modifier = Modifier.height(8.dp))
-                        InfoItem(
-                            "构建提交时间",
-                            formatEpoch(BuildConfig.BUILD_TIMESTAMP, true)
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        InfoItem("已适配微信版本", getAdaptedWeChatVersions())
-                        Spacer(modifier = Modifier.height(8.dp))
-                        InfoItem("当前微信版本", getWeChatVersion())
+                        DropdownMenuItem(
+                            text = { Text("修复模块加载") },
+                            onClick = {
+                                showMenu = false
+                                showConfirmDeleteTinkerDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清除模块数据") },
+                            onClick = {
+                                showMenu = false
+                                showConfirmDeleteModuleDataDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("反编译 BeanShell 快照") },
+                            onClick = {
+                                showMenu = false
+                                resultLauncher.launch("*/*")
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isLauncherIconEnabled) "隐藏桌面图标" else "显示桌面图标") },
+                            onClick = {
+                                showMenu = false
+                                val componentName = ComponentName(
+                                    this@MainActivity,
+                                    "${PackageNames.MODULE}.activity.MainActivityAlias"
+                                )
+                                val newState = !isLauncherIconEnabled
+                                componentName.setEnabled(this@MainActivity, newState)
+                                isLauncherIconEnabled = newState
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("关于") },
+                            onClick = {
+                                showMenu = false
+                                showAboutDialog = true
+                            }
+                        )
                     }
                 }
-
-                ElevatedCard(
-                    onClick = {
-                        showRestartDialog = true
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(4.dp, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Open_in_new,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column {
+            }
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            ) {
+                DashboardCard {
+                    Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val tone = when (activation?.isActivated) {
+                            true -> Tile.Green
+                            false -> Tile.Orange
+                            null -> Tile.Blue
+                        }
+                        DashboardTile(WcxIcons.Layers, tone, 46.dp, 24.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = "强制重启微信",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                "WCX1 · ${activation?.title ?: BuildConfig.VERSION_NAME}",
+                                color = Dashboard.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp,
                             )
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "先停止当前微信进程，再重新打开",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (activation?.isActivated == false) activation.desc else "独立应用入口",
+                                color = Dashboard.muted, fontSize = 13.sp, lineHeight = 18.sp,
                             )
                         }
                     }
                 }
-
-                ElevatedCard(
-                    onClick = {
+                DashboardSection("常用操作")
+                DashboardCard {
+                    DashboardRow("打开模块设置", WcxIcons.Settings, summary = "进入微信内的 WCX1") {
                         val hostPkg =
                             prefs.getString("host_pkg_name", PackageNames.WECHAT)!!
                         try {
@@ -418,36 +304,32 @@ class MainActivity : ComponentActivity() {
                             shortcutError = e.message
                                 ?: "无法打开微信 (包名: $hostPkg)"
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(4.dp, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column {
-                            Text(
-                                text = "打开模块设置",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "打开微信内的模块设置",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
+                    DashboardRow("强制重启微信", WcxIcons.RefreshCcw, Tile.Orange,
+                        summary = "将先结束当前微信进程", divider = true) { showRestartDialog = true }
+                }
+                DashboardSection("管理")
+                DashboardCard {
+                    DashboardRow("设置宿主包名", WcxIcons.Package) { showModifyHostPkgNameDialog = true }
+                    DashboardRow("修复模块加载", WcxIcons.Wrench, divider = true) { showConfirmDeleteTinkerDialog = true }
+                    DashboardRow("构建信息", WcxIcons.Info, divider = true) { showBuildInfo = true }
+                }
+                if (showBuildInfo) {
+                    AlertDialog(
+                        onDismissRequest = { showBuildInfo = false },
+                        title = { Text("构建信息") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                InfoItem("版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                activation?.let { InfoItem(it.title, it.desc) }
+                                InfoItem("构建提交哈希", BuildConfig.COMMIT_HASH.ifEmpty { "未知" })
+                                InfoItem("构建提交时间", formatEpoch(BuildConfig.BUILD_TIMESTAMP, true))
+                                InfoItem("已适配微信版本", getAdaptedWeChatVersions())
+                                InfoItem("当前微信版本", getWeChatVersion())
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { showBuildInfo = false }) { Text("确定") } },
+                    )
                 }
 
                 if (showRestartDialog) {
@@ -646,26 +528,6 @@ class MainActivity : ComponentActivity() {
                         })
                 }
 
-                HorizontalDivider(
-                    modifier = Modifier
-                        .padding(vertical = 4.dp)
-                        .alpha(0.1f),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                LinkCard(
-                    icon = MaterialSymbols.Outlined.Chat,
-                    title = "交流群组",
-                    subtitle = "https://t.me/wcx12138",
-                    onClick = { onUrlClick("https://t.me/wcx12138") }
-                )
-
-                LinkCard(
-                    icon = GitHubIcon,
-                    title = "GitHub",
-                    subtitle = "Johnny520/wcx",
-                    onClick = { onUrlClick("https://github.com/Johnny520/wcx") }
-                )
             }
 
             if (showAboutDialog) {
@@ -673,12 +535,25 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { showAboutDialog = false },
                     title = { Text(text = "关于") },
                     text = {
-                        Column {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${BuildConfig.TAG} 是一款基于 Xposed 框架的开源免费微信模块")
                             Spacer(modifier = Modifier.height(8.dp))
                             Text("版本: ${BuildConfig.VERSION_NAME}")
                             Text("版本号: ${BuildConfig.VERSION_CODE}")
                             Text("作者：Johnny520@github")
+                            LinkCard(
+                                icon = MaterialSymbols.Outlined.Chat,
+                                title = "交流群组",
+                                subtitle = "https://t.me/wcx12138",
+                                onClick = { onUrlClick("https://t.me/wcx12138") }
+                            )
+
+                            LinkCard(
+                                icon = GitHubIcon,
+                                title = "GitHub",
+                                subtitle = "Johnny520/wcx",
+                                onClick = { onUrlClick("https://github.com/Johnny520/wcx") }
+                            )
                         }
                     },
                     confirmButton = {

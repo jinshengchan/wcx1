@@ -6,7 +6,6 @@ import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,26 +18,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text as DashboardText
+import com.Johnny.wcx.ui.dashboard.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +58,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.compose.material3.CircularProgressIndicator
 import coil3.compose.AsyncImage
 import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.outlined.Account_circle
 import com.composables.icons.materialsymbols.outlined.Arrow_back
 import com.composables.icons.materialsymbols.outlined.Auto_delete
 import com.composables.icons.materialsymbols.outlined.Block
@@ -88,14 +84,12 @@ import com.composables.icons.materialsymbols.outlined.Update
 import com.composables.icons.materialsymbols.outlined.Upload
 import com.composables.icons.materialsymbols.outlined.Volunteer_activism
 import com.composables.icons.materialsymbols.outlined.Wallpaper
-import com.composables.icons.materialsymbols.outlined.Qr_code
 import com.composables.icons.materialsymbols.outlined.Send
 import com.mikepenz.aboutlibraries.Libs
 import com.mikepenz.aboutlibraries.entity.Library
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.aboutlibraries.AboutLibrariesProvider
 import com.Johnny.wcx.activity.TransparentActivity
-import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.items.debug.ResetDexCache
@@ -162,42 +156,52 @@ internal enum class SettingsSection(val title: String) {
 }
 
 @Composable
-internal fun SettingsPager(onOpenSection: (SettingsSection) -> Unit, onOpenModuleHealth: () -> Unit) {
+internal fun SettingsPager(
+    onOpenSection: (SettingsSection) -> Unit,
+    onOpenModuleHealth: () -> Unit,
+    onSearch: () -> Unit,
+) {
     val context = LocalComponentActivity.current
-    MiuixListScaffold(title = "设置") {
+    val checkUpdate = rememberDashboardUpdateAction()
+    DashboardPage("设置", actions = { DashboardButton(WcxIcons.Search, "搜索功能", onSearch) }) {
+        item { ProfileCard() }
         item {
-            Spacer(Modifier.height(12.dp))
-            ProfileCard()
-        }
-        item {
-            MiuixSmallTitle(text = "外观", modifier = Modifier.padding(top = 12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                PrefArrow("模块外观", "WCX1 的配色与深浅模式", MaterialSymbols.Outlined.Brightness_medium) {
+            DashboardSection("外观")
+            DashboardCard {
+                DashboardRow("模块外观", WcxIcons.SunMoon, Tile.Purple, summary = "WCX1 的配色与深浅模式") {
                     onOpenSection(SettingsSection.APPEARANCE)
                 }
-                PrefArrow("微信主题工坊", "四页背景、文字、图标与气泡", MaterialSymbols.Outlined.Palette) {
+                DashboardRow("微信主题工坊", WcxIcons.Palette, Tile.Orange, summary = "四页背景、文字、图标与气泡", divider = true) {
                     com.Johnny.wcx.features.items.beautify.ThemeStore.onClick(context)
                 }
             }
         }
         item {
-            MiuixSmallTitle(text = "管理", modifier = Modifier.padding(top = 12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                PrefArrow("配置备份与恢复", icon = MaterialSymbols.Outlined.Upload) { onOpenSection(SettingsSection.BACKUP) }
-                PrefArrow("兼容与调试", icon = MaterialSymbols.Outlined.Rule_settings) { onOpenSection(SettingsSection.ADVANCED) }
-                PrefArrow("模块自检", icon = MaterialSymbols.Outlined.Build_circle, onClick = onOpenModuleHealth)
+            DashboardSection("管理")
+            DashboardCard {
+                DashboardRow("配置备份与恢复", WcxIcons.Archive, Tile.Green) { onOpenSection(SettingsSection.BACKUP) }
+                DashboardRow("兼容与调试", WcxIcons.SlidersHorizontal, divider = true) { onOpenSection(SettingsSection.ADVANCED) }
+                DashboardRow("模块自检", WcxIcons.Activity, Tile.Purple, divider = true, onClick = onOpenModuleHealth)
             }
         }
         item {
-            MiuixSmallTitle(text = "关于", modifier = Modifier.padding(top = 12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                PrefArrow("关于 WCX1", "版本 ${BuildConfig.VERSION_NAME} · 检查更新与更新记录", MaterialSymbols.Outlined.Label) {
-                    onOpenSection(SettingsSection.ABOUT)
-                }
+            DashboardSection("关于")
+            DashboardCard {
+                DashboardRow("检查更新", WcxIcons.RefreshCcw, Tile.Green, value = BuildConfig.VERSION_NAME, onClick = checkUpdate)
+                DashboardRow("关于 WCX1", WcxIcons.Info, divider = true) { onOpenSection(SettingsSection.ABOUT) }
             }
         }
-        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
+}
+
+@Composable
+internal fun rememberDashboardUpdateAction(): () -> Unit {
+    val context = LocalComponentActivity.current
+    var updateInfo by remember { mutableStateOf<UpdateResult.UpdateAvailable?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    UpdateAvailableDialog(info = updateInfo, onDismiss = { updateInfo = null }, context = context)
+    UpdateErrorDialog(message = updateError, onDismiss = { updateError = null })
+    return { checkForUpdate(onAvailable = { updateInfo = it }, onError = { updateError = it }) }
 }
 
 @Composable
@@ -430,11 +434,9 @@ private fun ProfileCard() {
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    DashboardCard {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().padding(17.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (identity.avatar != null) {
@@ -442,55 +444,26 @@ private fun ProfileCard() {
                     model = identity.avatar,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape),
+                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)),
                 )
             } else {
-                AvatarPlaceholder()
+                DashboardTile(WcxIcons.UserRound, Tile.Blue, 46.dp, 24.dp)
             }
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = identity.nickname.ifEmpty { wxId.ifEmpty { "—" } },
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MiuixTheme.colorScheme.onSurface,
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                DashboardText(
+                    identity.nickname.ifBlank { "当前微信账号" },
+                    color = Dashboard.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (wxId.isNotEmpty()) {
-                    Text(
-                        text = wxId,
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(top = 2.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Spacer(Modifier.height(2.dp))
+                DashboardText(
+                    wxId.ifEmpty { "管理本账号的模块设置" },
+                    color = Dashboard.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun AvatarPlaceholder() {
-    Box(
-        modifier = Modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = MaterialSymbols.Outlined.Account_circle,
-            contentDescription = null,
-            modifier = Modifier.size(34.dp),
-            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
     }
 }
 

@@ -1,6 +1,24 @@
 package com.Johnny.wcx.activity.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Icon as DashboardIcon
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -12,10 +30,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text as Material3Text
 import androidx.compose.runtime.Composable
-import com.Johnny.wcx.ui.content.MiuixSmallTitle
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,9 +41,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Arrow_back
-import com.composables.icons.materialsymbols.outlined.Close
-import com.composables.icons.materialsymbols.outlined.Search
-import com.composables.icons.materialsymbols.outlined.Settings
 import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.core.FeaturesProvider
 import com.Johnny.wcx.features.core.ClickableFeature
@@ -45,7 +58,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.time.LocalDate
@@ -64,14 +76,32 @@ import org.json.JSONArray
 // ---------------------------------------------------------------------------
 
 @Composable
-fun FeaturesPager(
+internal fun FeaturesPager(
     onOpenCategory: (String) -> Unit,
-    onOpenEnabledFeatures: () -> Unit,
+    onOpenFeature: (String, String) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    queryState: TextFieldState,
+    focusSearch: Boolean,
+    onFocused: () -> Unit,
+    visible: Boolean,
+    enabled: List<SwitchFeature>,
+    onFeaturesChanged: () -> Unit,
 ) {
     val showAprilFools = remember { LocalDate.now().isAprilFools }
 
-    val queryState = rememberTextFieldState()
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    var onlyEnabled by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(visible, focusSearch) {
+        if (!visible && focused) focusManager.clearFocus()
+        if (visible && focusSearch) {
+            onlyEnabled = false
+            listState.scrollToItem(0)
+            focusRequester.requestFocus()
+            onFocused()
+        }
+    }
     val query = queryState.text.toString().trim()
     val searching = query.isNotBlank()
 
@@ -90,21 +120,23 @@ fun FeaturesPager(
                     (it === AiWorkbench && "AI回复助手".contains(query.replace(" ", ""), ignoreCase = true))
         }.map { if (it.name in AI_REPLY_CHILDREN) AiWorkbench else it }.distinctBy { it.name }
     }
-    val switchStates = remember { mutableStateMapOf<String, Boolean>() }
+    val switchStates = remember(visible) { mutableStateMapOf<String, Boolean>() }
     var searchHistory by remember { mutableStateOf(loadFeatureSearchHistory()) }
 
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
-    BackHandler(enabled = searching) { queryState.clearText() }
+    BackHandler(enabled = visible && (searching || onlyEnabled)) {
+        if (searching) queryState.clearText() else onlyEnabled = false
+    }
 
-    MiuixListScaffold(title = "功能", listState = listState) {
-        item {
-            TextField(
+    DashboardPage("功能", state = listState) {
+        item(key = "feature-search") {
+            BasicTextField(
                 state = queryState,
-                modifier = Modifier
-                    .padding(top = 12.dp)
-                    .fillMaxWidth(),
-                label = "搜索功能或说明",
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                    .onFocusChanged { focused = it.hasFocus },
+                textStyle = TextStyle(color = Dashboard.ink, fontSize = 14.sp, lineHeight = 20.sp),
+                cursorBrush = SolidColor(Dashboard.active),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = { defaultAction ->
@@ -117,22 +149,26 @@ fun FeaturesPager(
                     }
                     defaultAction()
                 },
-                leadingIcon = {
-                    Icon(
-                        imageVector = MaterialSymbols.Outlined.Search,
-                        contentDescription = null,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                },
-                trailingIcon = {
-                    if (searching) {
-                        IconButton(onClick = { queryState.clearText() }) {
-                            Icon(
-                                imageVector = MaterialSymbols.Outlined.Close,
-                                contentDescription = "清空搜索",
-                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
+                decorator = { input ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .background(Dashboard.card, RoundedCornerShape(16.dp)).padding(start = 13.dp, end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DashboardIcon(WcxIcons.Search, null, Modifier.size(20.dp), tint = Dashboard.muted)
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (queryState.text.isEmpty()) {
+                                Material3Text("搜索功能，如语音转文字", color = Dashboard.muted,
+                                    fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1)
+                            }
+                            input()
+                        }
+                        IconButton(onClick = {
+                            queryState.clearText()
+                            focusManager.clearFocus()
+                        }) {
+                            DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
                         }
                     }
                 },
@@ -165,18 +201,22 @@ fun FeaturesPager(
                         FeatureRow(
                             item = item,
                             checked = switchStates[item.name] ?: item.configuredEnabled,
-                            onCheckedChange = { switchStates[item.name] = it },
+                            onCheckedChange = {
+                                switchStates[item.name] = it
+                                onFeaturesChanged()
+                            },
                         )
                     }
                 }
             }
         } else {
-            item {
-                Card(Modifier.padding(top = 12.dp).fillMaxWidth()) {
-                    PrefArrow("已启用功能", icon = MaterialSymbols.Outlined.Settings, onClick = onOpenEnabledFeatures)
+            item(key = "feature-filter") {
+                DashboardSegments(listOf("分类浏览", "已启用 ${enabled.size}"), if (onlyEnabled) 1 else 0) {
+                    focusManager.clearFocus()
+                    onlyEnabled = it == 1
                 }
             }
-            if (searchHistory.isNotEmpty()) {
+            if (focused && searchHistory.isNotEmpty()) {
                 item {
                     Card(Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         Row(
@@ -222,20 +262,72 @@ fun FeaturesPager(
                 }
             }
 
-            FEATURE_GROUPS.forEach { (label, categories) ->
-                item {
-                    MiuixSmallTitle(text = label, modifier = Modifier.padding(top = 12.dp))
-                    Card(Modifier.fillMaxWidth()) {
-                        categories.forEach { (name, icon) ->
-                            PrefArrow(name, icon = icon) { onOpenCategory(name) }
+            if (onlyEnabled) {
+                if (enabled.isEmpty()) {
+                    item {
+                        Material3Text("暂无手动启用的公开功能", Modifier.padding(16.dp), color = Dashboard.muted)
+                    }
+                }
+                itemsIndexed(enabled, key = { _, feature -> "enabled-${feature.name}" }) { index, feature ->
+                    val top = if (index == 0) 20.dp else 0.dp
+                    val bottom = if (index == enabled.lastIndex) 20.dp else 0.dp
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = if (index == 0) 12.dp else 0.dp)
+                            .background(Dashboard.card, RoundedCornerShape(top, top, bottom, bottom)),
+                    ) {
+                        EnabledDashboardRow(feature, index, onOpenFeature, onFeaturesChanged)
+                    }
+                }
+            } else {
+                FEATURE_GROUPS.forEach { (label, categories) ->
+                    item(key = label) {
+                        DashboardSection(label)
+                        DashboardCard {
+                            categories.forEachIndexed { index, (name, icon) ->
+                                DashboardRow(name, icon, Tile.entries[index % 4], divider = index > 0) {
+                                    onOpenCategory(name)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-
-        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
+}
+
+@Composable
+internal fun EnabledDashboardRow(
+    feature: SwitchFeature,
+    index: Int,
+    onOpenFeature: (String, String) -> Unit,
+    onFeaturesChanged: () -> Unit,
+) {
+    val category = feature.categories.first()
+    val activity = LocalComponentActivity.current
+    val (icon, tile) = when {
+        "撤回" in feature.name -> WcxIcons.ShieldCheck to Tile.Green
+        "语音" in feature.name -> WcxIcons.AudioLines to Tile.Purple
+        "原图" in feature.name -> WcxIcons.Image to Tile.Blue
+        else -> {
+            val categoryIcon = FEATURE_GROUPS.asSequence().flatMap { it.second }
+                .firstOrNull { it.first == category }?.second ?: WcxIcons.LayoutGrid
+            categoryIcon to Tile.entries[index % 4]
+        }
+    }
+    DashboardRow(
+        feature.name, icon, tile, divider = index != 0,
+        toggle = {
+            DashboardSwitch(feature.name, checked = true) { requested ->
+                // Register at tap time: a prefetched pager must not overwrite a detail
+                // page's pending confirmation callback. Only enabled features are listed.
+                if (!requested) {
+                    feature.setToggleCompletionCallback { onFeaturesChanged() }
+                    if (feature.onBeforeToggle(false, activity)) feature.applyToggle(false)
+                }
+            }
+        },
+    ) { onOpenFeature(category, feature.name) }
 }
 
 // ---------------------------------------------------------------------------

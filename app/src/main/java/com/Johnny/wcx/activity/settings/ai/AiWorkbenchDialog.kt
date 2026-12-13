@@ -5,7 +5,17 @@ import android.os.Build
 import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.WcxIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,11 +46,11 @@ import java.text.DateFormat
 import java.util.Date
 
 internal enum class AiPage(val title: String, val icon: ImageVector? = null) {
-    OVERVIEW("总览", MaterialSymbols.Outlined.Home),
-    FRIENDS("好友", MaterialSymbols.Outlined.Person),
-    GROUPS("群聊", MaterialSymbols.Outlined.Groups),
-    REPLIES("智能回复", MaterialSymbols.Outlined.Chat),
-    REPORTS("总结", MaterialSymbols.Outlined.Article),
+    OVERVIEW("总览", WcxIcons.LayoutGrid),
+    FRIENDS("好友", WcxIcons.Contact),
+    GROUPS("群聊", WcxIcons.MessagesSquare),
+    REPLIES("智能回复"),
+    REPORTS("总结", WcxIcons.NotebookText),
     SETTINGS("助手设置"), MODELS("模型管理"), TOOLS("工具管理"), OPTIONS("回复偏好"), HELP("使用说明"),
     AUTO_FRIENDS("已开启档案自动回复的好友"), FRIEND("好友档案"), GROUP("群聊摘要"), EVENTS("好友动态"),
 }
@@ -102,22 +112,14 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
     }
 
     val main = page.icon != null && enabled && !accountChanged
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    var reportSchedule by remember(page) { mutableStateOf(false) }
+    Surface(Modifier.fillMaxSize(), color = AiTone.backdrop, contentColor = AiTone.ink) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { back() }) {
-                    Icon(if (pages.size > 1) MaterialSymbols.Outlined.Arrow_back else MaterialSymbols.Outlined.Close,
-                        if (pages.size > 1) "返回" else "关闭")
-                }
-                Text(if (page == AiPage.OVERVIEW) "AI 助手" else page.title,
-                    Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                if (main || page == AiPage.FRIEND || page == AiPage.GROUP) {
-                    IconButton(onClick = { navigate(AiPage.SETTINGS) }, enabled = !accountChanged) {
-                        Icon(MaterialSymbols.Outlined.Settings, "助手设置")
-                    }
-                }
+            WorkbenchHeader(page, main, pages.size > 1, accountChanged, ::back, ::navigate) {
+                reportSchedule = !reportSchedule
             }
-            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            val fullWidth = !accountChanged && account != null && (page == AiPage.FRIEND || page == AiPage.GROUP)
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (fullWidth) 0.dp else 16.dp)) {
                 when {
                     accountChanged -> WorkbenchStatus("微信账号已切换，请关闭后重新打开 AI 助手。")
                     page == AiPage.SETTINGS -> AiAssistantSettings(activity, enabled, ::navigate) { next ->
@@ -134,6 +136,12 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
                     page == AiPage.HELP -> AiAssistantHelp()
                     !enabled -> WorkbenchStatus("请先启用 AI 助手。")
                     page == AiPage.OPTIONS -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AiPanel {
+                            AiLink("智能回复", WcxIcons.MessagesSquare, "手动回复、自动回复与关键词规则") {
+                                navigate(AiPage.REPLIES)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
                         AiSection("回复参数与提示音") { AiWorkbenchSettings() }
                     }
                     page == AiPage.TOOLS -> AiToolManagement(activity)
@@ -156,24 +164,79 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
                                     AiPage.AUTO_FRIENDS in pages, ::selectFriend)
                             AiPage.GROUPS, AiPage.GROUP ->
                                 GroupDigestPane(activity, account, if (page == AiPage.GROUP) groupId else null, ::selectGroup)
-                            AiPage.REPORTS -> AiAssistantReports(activity, account)
+                            AiPage.REPORTS -> AiAssistantReports(activity, account, reportSchedule)
                             else -> Unit
                         }
                     }
                 }
             }
             if (main) {
-                NavigationBar(windowInsets = WindowInsets(0, 0, 0, 0)) {
+                HorizontalDivider(color = AiTone.line)
+                Row(Modifier.fillMaxWidth().background(AiTone.panel).selectableGroup().padding(horizontal = 8.dp)) {
                     AiPage.entries.forEach { item ->
                         val icon = item.icon ?: return@forEach
-                        NavigationBarItem(
-                            selected = item == page,
-                            onClick = { pages[0] = item },
-                            icon = { Icon(icon, null) },
-                            label = { Text(item.title, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
-                        )
+                        val selected = item == page
+                        val tint = if (selected) AiTint.BLUE.ink else AiTone.hint
+                        Column(Modifier.weight(1f).selectable(selected, role = Role.Tab, onClick = { pages[0] = item })
+                            .heightIn(min = 62.dp).padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(icon, null, Modifier.size(22.dp), tint)
+                            Spacer(Modifier.height(4.dp))
+                            Text(item.title, fontSize = 12.sp, lineHeight = 17.sp, color = tint,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchHeader(
+    page: AiPage, main: Boolean, nested: Boolean, accountChanged: Boolean, back: () -> Unit,
+    navigate: (AiPage) -> Unit, schedule: () -> Unit,
+) {
+    val overview = page == AiPage.OVERVIEW
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp).heightIn(min = 57.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = back) {
+            if (overview && !accountChanged) {
+                val gradient = if (AiTone.themed) listOf(AiTone.accent, AiTone.accent) else
+                    listOf(Color(0xFF699DFF), Color(0xFF2157E8))
+                Box(Modifier.size(36.dp).background(Brush.linearGradient(gradient), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(WcxIcons.Sparkles, "关闭 AI 助手", Modifier.size(23.dp), AiTone.onAccent)
+                }
+            } else {
+                Icon(WcxIcons.ChevronLeft, if (nested) "返回" else "关闭", Modifier.size(22.dp))
+            }
+        }
+        val label = when (page) {
+            AiPage.OVERVIEW -> "AI 助手"
+            AiPage.REPORTS -> "每日总结"
+            else -> page.title
+        }
+        Text(label, Modifier.weight(1f).padding(start = if (overview) 6.dp else 0.dp),
+            fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
+        if (!accountChanged) when {
+            page == AiPage.REPORTS -> IconButton(onClick = schedule) {
+                Icon(WcxIcons.Clock3, "每日总结定时设置")
+            }
+            page == AiPage.FRIEND || page == AiPage.GROUP -> {
+                var menu by remember(page) { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(WcxIcons.Ellipsis, "更多") }
+                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                        listOf(AiPage.SETTINGS, AiPage.REPLIES).forEach { target ->
+                            DropdownMenuItem(text = { Text(target.title) },
+                                onClick = { menu = false; navigate(target) })
+                        }
+                    }
+                }
+            }
+            main -> IconButton(onClick = { navigate(AiPage.SETTINGS) }) {
+                Icon(WcxIcons.Settings, "助手设置", Modifier.size(22.dp))
             }
         }
     }

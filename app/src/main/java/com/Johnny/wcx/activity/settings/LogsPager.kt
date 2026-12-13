@@ -1,16 +1,21 @@
 package com.Johnny.wcx.activity.settings
 
 import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Text as DashboardText
+import androidx.compose.material3.Icon as DashboardIcon
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import com.Johnny.wcx.ui.dashboard.*
+import java.time.LocalDate
+import java.time.ZoneId
+import top.yukonga.miuix.kmp.window.WindowDialog
 import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,8 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,15 +56,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Delete_sweep
-import com.composables.icons.materialsymbols.outlined.Expand_more
-import com.composables.icons.materialsymbols.outlined.More_vert
 import com.composables.icons.materialsymbols.outlined.Refresh
-import com.composables.icons.materialsymbols.outlined.Save
-import com.composables.icons.materialsymbols.outlined.Share
 import com.composables.icons.materialsymbols.outlined.Vertical_align_bottom
 import com.composables.icons.materialsymbols.outlined.Vertical_align_top
 import com.Johnny.wcx.activity.TransparentActivity
-import com.Johnny.wcx.ui.content.liquid.vibrancy
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToastSuspend
@@ -71,27 +69,14 @@ import com.Johnny.wcx.utils.formatEpoch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.ScrollBehavior
-import top.yukonga.miuix.kmp.basic.TabRow
-import top.yukonga.miuix.kmp.basic.TabRowDefaults
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.blur
-import top.yukonga.miuix.kmp.blur.drawBackdrop
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.menu.WindowIconDropdownMenu
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -100,7 +85,6 @@ import kotlin.io.path.fileSize
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.name
 import kotlin.io.path.readText
-import androidx.compose.animation.core.tween as animTween
 
 private const val LOGS_TAG = "SettingsActivity"
 
@@ -267,9 +251,6 @@ private fun saveLogFile(context: Context, file: Path) {
     }
 }
 
-// Bottom padding so scrollable content clears the floating bar (mirrors SettingsActivity's inset).
-private val LOGS_BOTTOM_INSET = 88.dp
-
 private fun logFiles(kind: LogKind): List<Path> = when (kind) {
     LogKind.RUN -> WeLogger.allLogFiles
     LogKind.CRASH, LogKind.NATIVE -> CrashLogsManager.crashLogs(native = kind == LogKind.NATIVE)
@@ -278,7 +259,7 @@ private fun logFiles(kind: LogKind): List<Path> = when (kind) {
 private val LOG_TABS = listOf("运行日志" to LogKind.RUN, "崩溃日志" to LogKind.CRASH, "原生崩溃" to LogKind.NATIVE)
 
 // ---------------------------------------------------------------------------
-//  Page 2 — Logs
+//  Page 3 — Logs
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -325,133 +306,99 @@ fun LogsPager() {
     }
     var isRefreshing by remember { mutableStateOf(false) }
 
-    val scrollBehavior = MiuixScrollBehavior()
-    val barBackdrop = rememberLayerBackdrop()
-    val barTint = MiuixTheme.colorScheme.surface.copy(alpha = 0.67f)
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                modifier = Modifier.drawBackdrop(
-                    backdrop = barBackdrop,
-                    shape = { RectangleShape },
-                    effects = {
-                        vibrancy()
-                        blur(24.dp.toPx(), 24.dp.toPx())
-                    },
-                    onDrawSurface = { drawRect(barTint) },
-                ),
-                color = Color.Transparent,
-                title = "日志",
-                scrollBehavior = scrollBehavior,
-                actions = {
-                    IconButton(onClick = {
-                        currentFile?.let { shareLogFile(context, it) }
-                            ?: scope.launch { showToastSuspend("暂无可分享的日志") }
-                    }) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Share,
-                            contentDescription = "分享当前日志文件",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                        )
-                    }
-                    IconButton(onClick = {
-                        currentFile?.let { saveLogFile(context, it) }
-                            ?: scope.launch { showToastSuspend("暂无可保存的日志") }
-                    }) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Save,
-                            contentDescription = "保存当前日志文件",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                        )
-                    }
-                    // Native miuix overflow menu (ListPopup), matching the Settings-page dropdown style.
-                    val menuEntry = remember(listState) {
-                        DropdownEntry(
-                            items = listOf(
-                                DropdownItem(
-                                    text = "刷新",
-                                    icon = { m -> Icon(MaterialSymbols.Outlined.Refresh, null, m) },
-                                    onClick = { refreshKey++ },
-                                ),
-                                DropdownItem(
-                                    text = "转到顶部",
-                                    icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_top, null, m) },
-                                    onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                                ),
-                                DropdownItem(
-                                    text = "转到底部",
-                                    icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_bottom, null, m) },
-                                    onClick = {
-                                        scope.launch {
-                                            val end = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                            listState.animateScrollToItem(end)
-                                        }
-                                    },
-                                ),
-                                DropdownItem(
-                                    text = "清空本类全部日志",
-                                    icon = { m -> Icon(MaterialSymbols.Outlined.Delete_sweep, null, m) },
-                                    onClick = {
-                                        scope.launch {
-                                            val count = withContext(Dispatchers.IO) {
-                                                runCatching { logFiles(kind).size }.getOrNull()
-                                            }
-                                            if (LOG_TABS[selectedTab].second != kind) return@launch
-                                            when (count) {
-                                                null -> showToastSuspend("无法读取日志文件列表")
-                                                0 -> showToastSuspend("本类暂无日志")
-                                                else -> clearTarget = kind to count
-                                            }
-                                        }
-                                    },
-                                ),
-                            ),
-                        )
-                    }
-                    WindowIconDropdownMenu(entry = menuEntry) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.More_vert,
-                            contentDescription = "菜单",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                        )
-                    }
-                },
-                bottomContent = {
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 8.dp),
-                    ) {
-                        TabRow(
-                            tabs = LOG_TABS.map { it.first },
-                            selectedTabIndex = selectedTab,
-                            onTabSelected = {
-                                if (selectedTab != it) {
-                                    currentFile = null
-                                    selectedTab = it
+    val save: () -> Unit = {
+        currentFile?.let { saveLogFile(context, it) }
+            ?: scope.launch { showToastSuspend("暂无可保存的日志") }
+    }
+    val share: () -> Unit = {
+        currentFile?.let { shareLogFile(context, it) }
+            ?: scope.launch { showToastSuspend("暂无可分享的日志") }
+    }
+    Column(Modifier.fillMaxSize().background(Dashboard.canvas)) {
+        DashboardHeader("日志") {
+            val menuEntry = remember(listState) {
+                DropdownEntry(
+                    items = listOf(
+                        DropdownItem(
+                            text = "刷新",
+                            icon = { m -> Icon(MaterialSymbols.Outlined.Refresh, null, m) },
+                            onClick = { refreshKey++ },
+                        ),
+                        DropdownItem(
+                            text = "转到顶部",
+                            icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_top, null, m) },
+                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                        ),
+                        DropdownItem(
+                            text = "转到底部",
+                            icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_bottom, null, m) },
+                            onClick = {
+                                scope.launch {
+                                    val end = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(end)
                                 }
                             },
-                            colors = TabRowDefaults.tabRowColors(backgroundColor = Color.Transparent),
-                        )
-                    }
-                },
-            )
-        },
-        popupHost = {},
-    ) { innerPadding ->
-        Crossfade(targetState = kind, animationSpec = tween(200), label = "logKind") { k ->
+                        ),
+                        DropdownItem(
+                            text = "保存文件",
+                            icon = { m -> Icon(WcxIcons.Download, null, m) },
+                            onClick = { save() },
+                        ),
+                        DropdownItem(
+                            text = "分享文件",
+                            icon = { m -> Icon(WcxIcons.Share2, null, m) },
+                            onClick = { share() },
+                        ),
+                        DropdownItem(
+                            text = "清空本类全部日志",
+                            icon = { m -> Icon(MaterialSymbols.Outlined.Delete_sweep, null, m) },
+                            onClick = {
+                                scope.launch {
+                                    val count = withContext(Dispatchers.IO) {
+                                        runCatching { logFiles(kind).size }.getOrNull()
+                                    }
+                                    if (LOG_TABS[selectedTab].second != kind) return@launch
+                                    when (count) {
+                                        null -> showToastSuspend("无法读取日志文件列表")
+                                        0 -> showToastSuspend("本类暂无日志")
+                                        else -> clearTarget = kind to count
+                                    }
+                                }
+                            },
+                        ),
+                    ),
+                )
+            }
+            WindowIconDropdownMenu(entry = menuEntry) {
+                Icon(
+                    imageVector = WcxIcons.Ellipsis,
+                    contentDescription = "菜单",
+                    tint = Dashboard.ink,
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            DashboardSegments(LOG_TABS.map { it.first }, selectedTab) { index ->
+                if (index != selectedTab) {
+                    currentFile = null
+                    selectedTab = index
+                }
+            }
+        }
+        Crossfade(
+            targetState = kind, modifier = Modifier.weight(1f),
+            animationSpec = tween(200), label = "logKind",
+        ) { k ->
             LogTabContent(
                 kind = k,
                 listState = listStates[k.ordinal],
-                barBackdrop = barBackdrop,
-                scrollBehavior = scrollBehavior,
-                innerPadding = innerPadding,
                 refreshKey = refreshKey,
                 isRefreshing = isRefreshing,
-                onRefreshingChange = { isRefreshing = it },
+                onRefreshingChange = { if (k == kind) isRefreshing = it },
                 onRefreshRequested = { refreshKey++ },
                 onCurrentFileChange = { if (k == kind) currentFile = it },
+                onSave = save,
+                onShare = share,
             )
         }
     }
@@ -461,14 +408,13 @@ fun LogsPager() {
 private fun LogTabContent(
     kind: LogKind,
     listState: LazyListState,
-    barBackdrop: LayerBackdrop,
-    scrollBehavior: ScrollBehavior,
-    innerPadding: PaddingValues,
     refreshKey: Int,
     isRefreshing: Boolean,
     onRefreshingChange: (Boolean) -> Unit,
     onRefreshRequested: () -> Unit,
     onCurrentFileChange: (Path?) -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
 ) {
     // Files available for this tab, newest first.
     var files by remember(kind) { mutableStateOf<List<Path>>(emptyList()) }
@@ -483,7 +429,7 @@ private fun LogTabContent(
 
     // (Re)list files whenever the tab is shown or a refresh is requested.
     LaunchedEffect(kind, refreshKey) {
-        val result = withContext(Dispatchers.IO) { logFiles(kind) }
+        val result = withContext(Dispatchers.IO) { runCatching { logFiles(kind) }.getOrDefault(emptyList()) }
         files = result
         if (selectedIndex >= result.size) selectedIndex = 0
         listed = true
@@ -507,7 +453,7 @@ private fun LogTabContent(
         }
         val text = withContext(Dispatchers.IO) { readLog(selectedFile) }
         when (kind) {
-            LogKind.RUN -> runEntries = withContext(Dispatchers.Default) { parseRunLog(text) }
+            LogKind.RUN -> runEntries = withContext(Dispatchers.Default) { parseRunLog(text).asReversed() }
             LogKind.CRASH, LogKind.NATIVE -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
         }
         loading = false
@@ -515,59 +461,68 @@ private fun LogTabContent(
     }
 
     val pullState = rememberPullToRefreshState()
+    val scrollBehavior = MiuixScrollBehavior()
+    val scope = rememberCoroutineScope()
     PullToRefresh(
-        // Show the refresh indicator both for user pulls and while a file is being read/parsed,
-        // so opening or switching to a large log surfaces the same loading affordance.
         isRefreshing = isRefreshing || loading,
         onRefresh = { onRefreshingChange(true); onRefreshRequested() },
         pullToRefreshState = pullState,
-        contentPadding = innerPadding,
+        contentPadding = PaddingValues(0.dp),
         topAppBarScrollBehavior = scrollBehavior,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(barBackdrop)
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .padding(horizontal = 12.dp),
-            contentPadding = innerPadding,
+            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
             overscrollEffect = null,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "picker") {
-                FileSelector(
-                    files = files,
-                    selectedIndex = selectedIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)),
-                    onSelected = { selectedIndex = it },
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-            }
-
-            if (files.isEmpty()) {
-                // Only announce "no logs" once listing has finished, so it doesn't flash under the spinner.
-                if (listed) {
-                    item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
+                if (selectedFile != null) {
+                    FileSelector(files, selectedFile, refreshKey) {
+                        selectedIndex = it
+                        scope.launch { listState.scrollToItem(0) }
+                    }
                 }
+            }
+            if (files.isEmpty()) {
+                if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
             } else when (kind) {
                 LogKind.RUN -> {
-                    if (runEntries.isEmpty() && !loading) {
-                        item(key = "empty-run") { LogsEmpty("此日志文件为空") }
+                    if (runEntries.isEmpty() && !loading) item(key = "empty-run") { LogsEmpty("此日志文件为空") }
+                    items(runEntries.size, key = { "run-$it" }) { i ->
+                        val entry = runEntries[i]
+                        val (level, tile) = when (entry.level) {
+                            'E', 'A', 'F' -> "错误" to Tile.Red
+                            'W' -> "警告" to Tile.Orange
+                            'D' -> "调试" to Tile.Blue
+                            'V' -> "详细" to Tile.Purple
+                            else -> "信息" to Tile.Green
+                        }
+                        LogRow(i, runEntries.size, level, tile, entry.tag, entry.time, entry.message)
                     }
-                    items(runEntries.size, key = { "run-$it" }) { i -> RunLogCard(runEntries[i]) }
                 }
-
                 LogKind.CRASH, LogKind.NATIVE -> {
-                    if (crashSections.isEmpty() && !loading) {
-                        item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
+                    if (crashSections.isEmpty() && !loading) item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
+                    items(crashSections.size, key = { "crash-$it" }) { i ->
+                        val section = crashSections[i]
+                        LogRow(i, crashSections.size, "崩溃", Tile.Red, section.title, null, section.body)
                     }
-                    items(crashSections.size, key = { "crash-$it" }) { i -> CrashSectionCard(crashSections[i]) }
                 }
             }
-
-            item(key = "bottom-inset") { Spacer(Modifier.height(LOGS_BOTTOM_INSET)) }
+            if (selectedFile != null) {
+                item(key = "file-actions") {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FileButton("保存文件", WcxIcons.Download, Modifier.weight(1f), onSave)
+                        FileButton("分享文件", WcxIcons.Share2, Modifier.weight(1f), onShare)
+                    }
+                    DashboardText(
+                        "分享前请检查日志中是否包含聊天内容或账号信息。",
+                        Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                        color = Dashboard.muted, fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.sp,
+                    )
+                }
+            }
         }
     }
 }
@@ -580,115 +535,37 @@ private fun readLog(file: Path): String =
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun FileSelector(
-    files: List<Path>,
-    selectedIndex: Int,
-    onSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (files.isEmpty()) return
-    val labels = remember(files) {
-        files.map { "${it.name}  ·  ${formatBytesSize(runCatching { it.fileSize() }.getOrDefault(0))}" }
+private fun FileSelector(files: List<Path>, selectedFile: Path, refreshKey: Int, onSelected: (Int) -> Unit) {
+    var show by remember { mutableStateOf(false) }
+    val modified by produceState<LocalDate?>(null, selectedFile, refreshKey) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { selectedFile.getLastModifiedTime().toInstant().atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
+        }
     }
-    Card(modifier = modifier.fillMaxWidth()) {
-        WindowDropdownPreference(
-            title = "选择日志文件",
-            summary = files.getOrNull(selectedIndex)?.let {
-                formatEpoch(it.getLastModifiedTime().toMillis(), true)
-            },
-            items = labels,
-            selectedIndex = selectedIndex,
-            onSelectedIndexChange = onSelected,
-        )
+    val label = when (modified) {
+        null -> selectedFile.name
+        LocalDate.now() -> "今天"
+        else -> modified.toString()
     }
-}
-
-/** Long messages (over this many lines) collapse to a preview with an expand toggle. */
-private const val RUN_LOG_COLLAPSE_LINES = 5
-
-@Composable
-private fun RunLogCard(entry: RunLogEntry) {
-    // Split once; if the message runs past the threshold, show a 5-line preview + expand toggle.
-    val lines = remember(entry.message) { entry.message.split("\n") }
-    val isLong = lines.size > RUN_LOG_COLLAPSE_LINES
-    val head = remember(lines) { lines.take(RUN_LOG_COLLAPSE_LINES).joinToString("\n") }
-    val rest = remember(lines) { lines.drop(RUN_LOG_COLLAPSE_LINES).joinToString("\n") }
-    var expanded by remember(entry) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = animTween(250),
-        label = "chevron",
-    )
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                entry.level?.let { level ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(levelColor(level))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(level.toString(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    entry.tag?.let {
-                        Text(
-                            text = it,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    entry.time?.let {
-                        Text(it, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                }
-                if (isLong) {
-                    IconButton(
-                        onClick = { expanded = !expanded },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbols.Outlined.Expand_more,
-                            contentDescription = if (expanded) "折叠" else "展开",
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .rotate(chevronRotation),
-                        )
-                    }
-                }
-            }
-            if (entry.message.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                SelectionContainer {
-                    Column {
-                        Text(
-                            text = if (isLong) head else entry.message,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurface,
-                        )
-                        if (isLong) {
-                            AnimatedVisibility(
-                                visible = expanded,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut(),
-                            ) {
-                                Text(
-                                    text = rest,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                )
-                            }
+    DashboardSection(label, action = "切换文件", onAction = { show = true })
+    if (show) {
+        WindowDialog(show = true, title = "选择日志文件", onDismissRequest = { show = false }) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                items(files.size) { index ->
+                    val file = files[index]
+                    val detail by produceState("", file) {
+                        value = withContext(Dispatchers.IO) {
+                            runCatching {
+                                formatBytesSize(file.fileSize()) + "  ·  " + formatEpoch(file.getLastModifiedTime().toMillis(), true)
+                            }.getOrDefault("")
                         }
+                    }
+                    Column(Modifier.fillMaxWidth().clickable {
+                        show = false
+                        onSelected(index)
+                    }.padding(vertical = 12.dp)) {
+                        DashboardText(file.name, color = if (file == selectedFile) Dashboard.active else Dashboard.ink, fontSize = 14.sp)
+                        if (detail.isNotEmpty()) DashboardText(detail, color = Dashboard.muted, fontSize = 12.sp)
                     }
                 }
             }
@@ -697,26 +574,56 @@ private fun RunLogCard(entry: RunLogEntry) {
 }
 
 @Composable
-private fun CrashSectionCard(section: CrashSection) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
-            if (section.title.isNotEmpty()) {
-                Text(
-                    text = section.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MiuixTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(8.dp))
+private fun FileButton(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(Dashboard.card)
+            .clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DashboardIcon(icon, null, Modifier.size(17.dp), tint = Dashboard.ink)
+        Spacer(Modifier.width(7.dp))
+        DashboardText(label, color = Dashboard.ink, fontSize = 14.sp, lineHeight = 20.sp)
+    }
+}
+
+@Composable
+private fun LogRow(index: Int, total: Int, level: String, tile: Tile, tag: String?, time: String?, message: String) {
+    var expanded by remember(message, tag, time) { mutableStateOf(false) }
+    val top = if (index == 0) 20.dp else 0.dp
+    val bottom = if (index == total - 1) 20.dp else 0.dp
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
+            .background(Dashboard.card).clickable { expanded = !expanded },
+    ) {
+        if (index != 0) DashboardDivider(65.dp)
+        Row(Modifier.fillMaxWidth().heightIn(min = if (index == 0) 74.dp else 73.dp)
+            .padding(start = 15.dp, end = 15.dp, top = 14.dp, bottom = 14.dp)) {
+            DashboardText(level, Modifier.background(tile.fill, RoundedCornerShape(7.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp), color = tile.tint, fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold, lineHeight = 17.sp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                val stamp = if (expanded) time else time?.take(5)
+                val meta = listOfNotNull(stamp, tag?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    DashboardText(meta, color = Dashboard.muted, fontSize = 12.sp, lineHeight = 20.sp,
+                        fontFamily = FontFamily.Monospace, maxLines = if (expanded) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (expanded) {
+                    SelectionContainer {
+                        DashboardText(message, fontFamily = FontFamily.Monospace, color = Dashboard.ink,
+                            fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                } else {
+                    DashboardText(message.take(256), color = Dashboard.ink, fontSize = 13.sp, lineHeight = 20.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            SelectionContainer {
-                Text(
-                    text = section.body,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-            }
+            DashboardIcon(WcxIcons.ChevronRight, if (expanded) "折叠" else "展开",
+                Modifier.size(16.dp).rotate(if (expanded) 90f else 0f), tint = Dashboard.ink)
         }
     }
 }
@@ -731,14 +638,4 @@ private fun LogsEmpty(text: String) {
     ) {
         Text(text = text, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
-}
-
-/** Log-level chip background color, matching the run-log level chars WeLogger emits. */
-private fun levelColor(level: Char): Color = when (level) {
-    'E', 'F', 'A' -> Color(0xFFD32F2F)
-    'W' -> Color(0xFF985000)
-    'I' -> Color(0xFF236D3D)
-    'D' -> Color(0xFF155DA7)
-    'V' -> Color(0xFF757575)
-    else -> Color(0xFF616161)
 }

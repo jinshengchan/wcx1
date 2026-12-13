@@ -1,6 +1,18 @@
 package com.Johnny.wcx.activity.settings
 
 import android.content.ComponentName
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.Icon as DashboardIcon
+import androidx.compose.material3.Text as DashboardText
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalDensity
+import com.Johnny.wcx.ui.dashboard.*
+import com.Johnny.wcx.features.core.SwitchFeature
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -44,14 +56,7 @@ import com.composables.icons.materialsymbols.outlined.Check_circle
 import com.composables.icons.materialsymbols.outlined.Phone_android
 import com.composables.icons.materialsymbols.outlined.Smartphone
 import com.composables.icons.materialsymbols.outlined.Arrow_back
-import com.composables.icons.materialsymbols.outlined.Chevron_right
-import com.composables.icons.materialsymbols.outlined.Search
-import com.composables.icons.materialsymbols.outlined.Wand_stars
-import com.composables.icons.materialsymbols.outlined.Palette
-import com.composables.icons.materialsymbols.outlined.Upload
-import com.composables.icons.materialsymbols.outlined.Update
 import com.composables.icons.materialsymbols.outlined.Settings
-import com.Johnny.wcx.ui.content.MiuixSmallTitle
 import com.Johnny.wcx.features.items.ai.AiWorkbench
 import com.Johnny.wcx.features.items.beautify.ThemeStore
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -207,9 +212,11 @@ internal fun HomePager(
     onOpenFeatures: () -> Unit,
     onOpenEnabledFeatures: () -> Unit,
     onOpenModuleHealth: () -> Unit,
+    enabled: List<SwitchFeature>,
+    onFeaturesChanged: () -> Unit,
 ) {
     val activity = LocalComponentActivity.current
-    val enabled = enabledSettingsFeatures()
+    val checkUpdate = rememberDashboardUpdateAction()
 
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var isLatest by remember { mutableStateOf(false) }
@@ -255,103 +262,150 @@ internal fun HomePager(
         isChecking = false
     }
 
-    MiuixListScaffold(
+    DashboardPage(
         title = "WCX1",
+        brand = true,
         actions = {
-            IconButton(onClick = onOpenFeatures) {
-                Icon(MaterialSymbols.Outlined.Search, contentDescription = "搜索功能")
-            }
+            DashboardButton(WcxIcons.Search, "搜索功能", onOpenFeatures)
+            Spacer(Modifier.width(2.dp))
+            DashboardButton(WcxIcons.CircleHelp, "关于 WCX1", { onOpenSection(SettingsSection.ABOUT) })
         },
     ) {
         item {
-            val colors = MaterialTheme.colorScheme
-            Row(
-                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp))
-                    .background(Brush.linearGradient(listOf(colors.primary, colors.primary.copy(alpha = 0.88f))))
-                    .clickable { onOpenSection(SettingsSection.DEVICE) }.padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(MaterialSymbols.Outlined.Check_circle, null, tint = colors.onPrimary)
-                        Spacer(Modifier.width(6.dp))
-                        Text("模块已激活", color = colors.onPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Text(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString(" · "),
-                        fontSize = 13.sp, color = colors.onPrimary)
-                    Row(Modifier.padding(top = 6.dp).background(colors.onPrimary.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("设备与环境", color = colors.onPrimary, fontSize = 13.sp)
-                        Icon(MaterialSymbols.Outlined.Chevron_right, null, Modifier.size(16.dp), tint = colors.onPrimary)
-                    }
-                }
-                Canvas(Modifier.size(84.dp)) {
-                    val w = size.width
-                    val points = listOf(0.1f to 0.34f, 0.3f to 0.72f, 0.5f to 0.34f, 0.7f to 0.72f, 0.9f to 0.34f)
-                    for (layer in 2 downTo 0) {
-                        val y = w * (layer - 1) * 0.13f
-                        points.zipWithNext { a, b ->
-                            drawLine(colors.onPrimary.copy(alpha = if (layer == 0) 0.94f else 0.22f),
-                                Offset(a.first * w, a.second * w + y), Offset(b.first * w, b.second * w + y),
-                                strokeWidth = w * 0.1f, cap = StrokeCap.Round)
-                        }
-                    }
+            ActivationBanner(wechatVersion?.substringBefore(" (")) { onOpenSection(SettingsSection.DEVICE) }
+        }
+        item {
+            DashboardSection("快捷入口")
+            DashboardCard {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                    Shortcut("AI 助手", WcxIcons.Sparkles, Tile.Blue, Modifier.weight(1f)) { AiWorkbench.onClick(activity) }
+                    Shortcut("主题工坊", WcxIcons.Palette, Tile.Purple, Modifier.weight(1f)) { ThemeStore.onClick(activity) }
+                    Shortcut("模块自检", WcxIcons.Activity, Tile.Green, Modifier.weight(1f), onOpenModuleHealth)
+                    Shortcut("配置备份", WcxIcons.Archive, Tile.Orange, Modifier.weight(1f)) { onOpenSection(SettingsSection.BACKUP) }
                 }
             }
         }
         item {
-            MiuixSmallTitle(text = "快捷入口", modifier = Modifier.padding(top = 12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Shortcut("AI 助手", MaterialSymbols.Outlined.Wand_stars, Modifier.weight(1f)) { AiWorkbench.onClick(activity) }
-                    Shortcut("主题工坊", MaterialSymbols.Outlined.Palette, Modifier.weight(1f)) { ThemeStore.onClick(activity) }
-                    Shortcut("模块自检", MaterialSymbols.Outlined.Build_circle, Modifier.weight(1f), onOpenModuleHealth)
-                    Shortcut("配置备份", MaterialSymbols.Outlined.Upload, Modifier.weight(1f)) { onOpenSection(SettingsSection.BACKUP) }
-                }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                MiuixSmallTitle(text = "已启用 · ${enabled.size}", modifier = Modifier.weight(1f))
-                Text("查看全部", modifier = Modifier.clickable(onClick = onOpenEnabledFeatures).padding(14.dp),
-                    color = MiuixTheme.colorScheme.primary, fontSize = 14.sp)
-            }
-            Card(Modifier.fillMaxWidth()) {
+            DashboardSection("已启用 · ${enabled.size}", action = "查看全部", onAction = onOpenEnabledFeatures)
+            DashboardCard {
                 if (enabled.isEmpty()) {
-                    PrefArrow("暂未手动启用公开功能", "浏览功能分类", onClick = onOpenFeatures)
+                    DashboardRow("暂未手动启用公开功能", WcxIcons.LayoutGrid, summary = "浏览功能分类", onClick = onOpenFeatures)
                 }
-                enabled.take(3).forEach { feature ->
-                    val category = feature.categories.first()
-                    PrefArrow(feature.displayName, icon = FEATURE_GROUPS.flatMap { it.second }.firstOrNull { it.first == category }?.second) {
-                        onOpenFeature(category, feature.name)
-                    }
+                enabled.take(3).forEachIndexed { index, feature ->
+                    EnabledDashboardRow(feature, index, onOpenFeature, onFeaturesChanged)
                 }
             }
         }
         item {
-            MiuixSmallTitle(text = "版本更新", modifier = Modifier.padding(top = 12.dp))
-            Card(Modifier.fillMaxWidth()) {
+            DashboardSection("版本更新")
+            DashboardCard {
                 val status = when {
-                    isChecking -> "正在检查更新…"
-                    isLatest -> "已是最新版本"
-                    latestVersion != null -> "有新版本 $latestVersion"
-                    else -> "检查失败，可手动重试"
+                    isChecking -> "正在检查…"
+                    latestVersion != null -> "新版本 v$latestVersion"
+                    isLatest -> "当前 ${BuildConfig.VERSION_NAME}"
+                    else -> "检查失败，点此重试"
                 }
-                PrefArrow(status, "当前版本 ${formatLocalVersion()}", MaterialSymbols.Outlined.Update) {
-                    onOpenSection(SettingsSection.ABOUT)
-                }
+                DashboardRow("检查更新", WcxIcons.RefreshCcw, Tile.Green, value = status, onClick = checkUpdate)
             }
         }
-        item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
     }
 }
 
 @Composable
-private fun Shortcut(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable(onClick = onClick).padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsIcon(icon, size = 42.dp)
-        Text(label, fontSize = 13.sp, textAlign = TextAlign.Center)
+private fun ActivationBanner(wechatVersion: String?, onClick: () -> Unit) {
+    val gradient = if (LocalDashboardCustomColors.current) {
+        Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary))
+    } else {
+        Brush.linearGradient(0f to Color(0xFF194DBE), .64f to Color(0xFF326CF2), 1f to Color(0xFF70ACFF))
+    }
+    val ink = if (LocalDashboardCustomColors.current) MaterialTheme.colorScheme.onPrimary else Color.White
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().heightIn(min = 136.dp).clip(RoundedCornerShape(20.dp))
+            .background(gradient).clickable(onClick = onClick),
+    ) {
+        // Leave the text its full width on compact screens or when font scaling is large.
+        val artworkWidth = (maxWidth - 190.dp * LocalDensity.current.fontScale).coerceIn(0.dp, 166.dp)
+        if (artworkWidth > 72.dp) {
+            LayerArtwork(Modifier.align(Alignment.CenterEnd).width(artworkWidth).height(136.dp))
+        }
+        Column(Modifier.padding(start = 18.dp, top = 18.dp, end = artworkWidth + 4.dp, bottom = 15.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DashboardIcon(WcxIcons.CircleCheck, null, Modifier.size(22.dp), tint = ink)
+                Spacer(Modifier.width(7.dp))
+                DashboardText("模块已激活", color = ink, fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(5.dp))
+            DashboardText(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString("   ·   "),
+                fontSize = 13.sp, lineHeight = 20.sp, color = ink)
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.background(Color.Black.copy(alpha = .09f), RoundedCornerShape(18.dp))
+                    .border(1.dp, ink.copy(alpha = .34f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DashboardText("设备与环境", color = ink, fontSize = 12.sp, lineHeight = 18.sp)
+                Spacer(Modifier.width(3.dp))
+                DashboardIcon(WcxIcons.ChevronRight, null, Modifier.size(13.dp), tint = ink)
+            }
+        }
+    }
+}
+
+// Decorative artwork in density-independent design coordinates; no bitmap or offscreen layer.
+@Composable
+private fun LayerArtwork(modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(0.dp))) {
+        val ratio = size.width / 166f
+        withTransform({
+            translate(0f, (size.height - 136f * ratio) / 2f)
+            scale(ratio, ratio, Offset.Zero)
+        }) {
+            for (i in -6..8) {
+                val y = i * 18f
+                drawLine(Color.White.copy(.14f), Offset(0f, y), Offset(166f, y + 94f), .8f)
+                drawLine(Color.White.copy(.14f), Offset(0f, y), Offset(166f, y - 94f), .8f)
+            }
+            for (layer in 2 downTo 0) {
+                val y = 59f + 16f * layer
+                val plate = Path().apply {
+                    moveTo(80f, y - 33f)
+                    quadraticTo(90f, y - 39f, 100f, y - 33f)
+                    lineTo(148f, y - 6f)
+                    quadraticTo(159f, y, 148f, y + 6f)
+                    lineTo(100f, y + 33f)
+                    quadraticTo(90f, y + 39f, 80f, y + 33f)
+                    lineTo(32f, y + 6f)
+                    quadraticTo(21f, y, 32f, y - 6f)
+                    close()
+                }
+                val colors = when (layer) {
+                    0 -> listOf(Color(0xFFDDF7FF), Color(0xFF95C7FF))
+                    1 -> listOf(Color(0xFF78ADFF), Color(0xFF3270EE))
+                    else -> listOf(Color(0x664880EA), Color(0x334880EA))
+                }
+                drawPath(plate, Brush.horizontalGradient(colors, 27f, 152f))
+                drawPath(plate, Color.White.copy(if (layer == 2) .42f else .86f), style = Stroke(1f))
+            }
+            val points = listOf(Offset(76f, 40f), Offset(63f, 60f), Offset(100f, 53f), Offset(87f, 74f), Offset(126f, 67f))
+            points.zipWithNext { a, b -> drawLine(Color(0xFF2961D8), a, b, 6.5f, StrokeCap.Round) }
+            for ((x, y, r) in listOf(Triple(31f, 31f, 7f), Triple(139f, 113f, 10f))) {
+                drawLine(Color.White, Offset(x - r, y), Offset(x + r, y), 2f)
+                drawLine(Color.White, Offset(x, y - r), Offset(x, y + r), 2f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Shortcut(label: String, icon: ImageVector, tile: Tile, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.heightIn(min = 98.dp).clickable(onClick = onClick).padding(top = 15.dp, bottom = 13.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DashboardTile(icon, tile, 42.dp, 22.dp)
+        DashboardText(label, color = Dashboard.ink, fontSize = 13.sp, lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, textAlign = TextAlign.Center)
     }
 }
 

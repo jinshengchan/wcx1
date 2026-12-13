@@ -2,11 +2,16 @@ package com.Johnny.wcx.activity.settings.ai
 
 import android.content.Context
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.Johnny.wcx.ui.dashboard.WcxIcons
+import java.time.LocalDate
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -16,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -63,7 +67,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 @Composable
-internal fun FriendArchivePane(
+internal fun ColumnScope.FriendArchivePane(
     context: Context,
     account: String,
     friend: IWeContact?,
@@ -81,7 +85,7 @@ internal fun FriendArchivePane(
 }
 
 @Composable
-private fun FriendArchiveDetail(
+private fun ColumnScope.FriendArchiveDetail(
     context: Context,
     account: String,
     friend: IWeContact,
@@ -221,14 +225,16 @@ private fun FriendArchiveDetail(
         }
     }
 
+    val listState = rememberLazyListState()
+    LaunchedEffect(section) { listState.scrollToItem(0) }
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth(), state = listState,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (section == "记忆" && ready) 0.dp else 8.dp),
     ) {
         item {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            saved?.let { WorkbenchStatus("${it.tags.size} 个标签 · ${it.memories.size} 条记忆") }
-            if (!configured) WorkbenchStatus("请在「助手设置 → 模型管理」选择好友档案模型。")
+            ArchiveHeader(name, friend.avatarUrl.ifBlank { saved?.avatarUrl.orEmpty() }, saved)
+            if (!configured) WorkbenchStatus("请在「助手设置 → 模型配置」选择好友档案模型。")
             if (loading) WorkbenchStatus("正在读取档案…")
             if (running || saved?.busy == true) {
                 WorkbenchStatus(saved?.progress?.ifBlank { "正在处理档案…" } ?: "正在处理档案…")
@@ -237,7 +243,7 @@ private fun FriendArchiveDetail(
             }
             saved?.lastError?.let { WorkbenchStatus(it) }
             if (message.isNotBlank()) WorkbenchStatus(message)
-            if (!saved?.sourceRange.isNullOrBlank()) WorkbenchStatus("档案覆盖 ${saved.sourceRange}")
+            if (section == "设置" && !saved?.sourceRange.isNullOrBlank()) WorkbenchStatus("档案覆盖 ${saved.sourceRange}")
         }
         if (shouldPreview) {
             val plan = preview?.takeIf { it.fromYear == fromYear }
@@ -285,33 +291,22 @@ private fun FriendArchiveDetail(
             }
         }
         if (saved != null) {
-            if (ready) {
+            val tabs = listOf("记忆", "标签", "变动")
+            if (section != "设置") {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(enabled = configured && !busy && pendingAudit == null, onClick = {
-                            startRequest(
-                                "增量整理",
-                                "将与好友「$name」上次已整理范围之后新增的私聊记录（$MEDIA_PLACEHOLDERS）和已有标签发送到所选模型，用于更新档案。",
-                            ) { expected -> AiProfileInitializer.startIncremental(wxId, account = account, expectedBinding = expected) }
-                        }) { Text("增量整理") }
-                        TextButton(enabled = configured && !busy && (pendingAudit == null || resumableAudit), onClick = {
-                            startRequest(
-                                if (resumableAudit) "继续审查" else "审查档案",
-                                "将好友「$name」档案中的标签与记忆发送到所选模型，检查重复和需要修改的条目。审查建议由你确认。",
-                            ) { expected -> AiProfileAudit.start(wxId, resume = resumableAudit, account = account, expectedBinding = expected) }
-                        }) { Text(if (resumableAudit) "继续审查" else "审查档案") }
-                    }
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth()) {
-                    listOf("记忆", "标签", "变动", "设置").forEach { label ->
-                        androidx.compose.material3.Tab(selected = section == label, onClick = { section = label },
-                            modifier = Modifier.weight(1f), text = { Text(label) })
-                    }
+                    Spacer(Modifier.height(17.dp))
+                    AiSegments(tabs, tabs.indexOf(section)) { section = tabs[it] }
                 }
             }
             if (section == "设置") {
+                if (ready) item {
+                    TextButton(enabled = configured && !busy && (pendingAudit == null || resumableAudit), onClick = {
+                        startRequest(
+                            if (resumableAudit) "继续审查" else "审查档案",
+                            "将好友「$name」档案中的标签与记忆发送到所选模型，检查重复和需要修改的条目。审查建议由你确认。",
+                        ) { expected -> AiProfileAudit.start(wxId, resume = resumableAudit, account = account, expectedBinding = expected) }
+                    }) { Text(if (resumableAudit) "继续审查" else "审查档案") }
+                }
                 friendArchiveSettings(context, account, name, saved, selection, !busy) { change ->
                     editProfile(archiveContent = false, transform = change)
                 }
@@ -370,7 +365,71 @@ private fun FriendArchiveDetail(
             }
         }
     }
+    if (saved != null) AiActions {
+        AiAction(if (section == "设置") "返回档案" else "档案设置", Modifier.weight(1f),
+            icon = WcxIcons.SlidersHorizontal, secondary = true) {
+            section = if (section == "设置") "记忆" else "设置"
+        }
+        if (ready) AiAction("增量整理", Modifier.weight(1f), icon = WcxIcons.RefreshCcw,
+            enabled = configured && !busy && pendingAudit == null) {
+            startRequest(
+                "增量整理",
+                "将与好友「$name」上次已整理范围之后新增的私聊记录（$MEDIA_PLACEHOLDERS）和已有标签发送到所选模型，用于更新档案。",
+            ) { expected -> AiProfileInitializer.startIncremental(wxId, account = account, expectedBinding = expected) }
+        }
+    }
 }
+
+@Composable
+private fun ArchiveHeader(name: String, avatar: String, profile: AiProfile?) {
+    val tags = profile?.tags.orEmpty().map { it.value.ifBlank { it.key } }.filter { it.isNotBlank() }.distinct().take(3)
+    AiPanel {
+        Box(Modifier.fillMaxWidth()) {
+            ArchiveLandscape(Modifier.align(Alignment.TopEnd).fillMaxWidth(.37f).height(107.dp))
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, top = 22.dp, end = 18.dp, bottom = 18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    AiAvatar(avatar, size = 70.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(name, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (profile != null) {
+                            val updated = maxOf(profile.initializedAt, profile.changes.lastOrNull()?.at ?: 0L)
+                            val day = if (updated > 0) aiDate(updated) else null
+                            val label = when (day) {
+                                null -> "${profile.tags.size} 个标签"
+                                LocalDate.now() -> "今天更新"
+                                else -> "${day.monthValue} 月 ${day.dayOfMonth} 日更新"
+                            }
+                            AiHint("$label · ${profile.memories.size} 条记忆")
+                        }
+                    }
+                }
+                if (tags.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        val colors = listOf(AiTint.BLUE, AiTint.GREEN, AiTint.ORANGE)
+                        tags.forEachIndexed { index, tag ->
+                            AiChip(tag, colors[index], modifier = Modifier.weight(1f, fill = false))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun memoryTime(value: String): String {
+    val day = runCatching { LocalDate.parse(value.substringBefore(' ')) }.getOrNull() ?: return value
+    val today = LocalDate.now()
+    val date = when {
+        day == today -> "今天"
+        day == today.minusDays(1) -> "昨天"
+        day.year == today.year -> "${day.monthValue} 月 ${day.dayOfMonth} 日"
+        else -> day.toString()
+    }
+    return value.substringAfter(' ', "").takeIf { it.isNotBlank() }?.let { "$date   $it" } ?: date
+}
+
 
 @Composable
 private fun YearChoice(year: Int?, options: List<Int>, choose: (Int?) -> Unit) {
@@ -514,30 +573,52 @@ private fun LazyListScope.profileItems(
     val shownMemories = if (onlyEvents) profile.memories.filter { it.important } else profile.memories
     val memories = AiMemoryIndex.sorted(shownMemories).asReversed()
     item {
-        if (editable && memories.isNotEmpty()) WorkbenchStatus("点按记忆可编辑。")
-        Text("记忆（${profile.memories.size}）", style = MaterialTheme.typography.titleSmall)
-        if (profile.memories.isNotEmpty()) {
-            FilterChip(
-                selected = onlyEvents,
-                onClick = toggleEvents,
-                label = { Text("只看关键事件") },
-            )
-        }
-    }
-    if (memories.isEmpty()) item { WorkbenchStatus(if (onlyEvents) "暂无关键事件" else "暂无记忆") }
-    items(memories) { memory ->
-        Column(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "编辑记忆") {
-            showArchiveEdit(context, memory.title, memory.detail, AiTools.DETAIL_MAX) { value ->
-                edit { latest ->
-                    latest.takeIf { memory in it.memories }?.copy(memories = latest.memories.map { current ->
-                        if (current == memory) current.copy(detail = value) else current
-                    })
+        AiHeading("近期记忆") {
+            if (profile.memories.isNotEmpty()) {
+                Row(Modifier.toggleable(onlyEvents, role = Role.Checkbox, onValueChange = { toggleEvents() })
+                    .heightIn(min = 48.dp).padding(start = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(if (onlyEvents) WcxIcons.CircleCheck else WcxIcons.Star, null, Modifier.size(15.dp), AiTint.BLUE.ink)
+                    Text(if (onlyEvents) "显示全部记忆" else "只看关键事件", fontSize = 13.sp, color = AiTint.BLUE.ink)
                 }
             }
-        }.padding(vertical = 4.dp)) {
-            val important = if (memory.important) " · 关键事件" else ""
-            Text("${memory.occurredAt} · ${memory.title}$important")
-            WorkbenchStatus(memory.detail)
+        }
+    }
+    if (memories.isEmpty()) item {
+        AiPanel { AiHint(if (onlyEvents) "暂无关键事件" else "暂无记忆", Modifier.padding(16.dp)) }
+    }
+    itemsIndexed(memories) { index, memory ->
+        AiPanel(first = index == 0, last = index == memories.lastIndex) {
+            val accent = if (index < 2 || memory.important) AiTint.BLUE.ink else AiTone.hint.copy(alpha = .6f)
+            val line = AiTone.line
+            Column(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "编辑记忆") {
+                showArchiveEdit(context, memory.title, memory.detail, AiTools.DETAIL_MAX) { value ->
+                    edit { latest ->
+                        latest.takeIf { memory in it.memories }?.copy(memories = latest.memories.map { current ->
+                            if (current == memory) current.copy(detail = value) else current
+                        })
+                    }
+                }
+            }.drawBehind {
+                val top = if (index == 0) 29.dp else 16.dp
+                val center = Offset(22.dp.toPx(), top.toPx())
+                fun segment(start: Float, end: Float) {
+                    drawLine(line, Offset(center.x, start), Offset(center.x, end), 1.dp.toPx())
+                }
+                if (index > 0) segment(0f, center.y - 13.dp.toPx())
+                if (index < memories.lastIndex) segment(center.y + 13.dp.toPx(), size.height)
+                drawCircle(accent.copy(alpha = .10f), 8.dp.toPx(), center)
+                drawCircle(accent, 4.dp.toPx(), center)
+            }.padding(start = 40.dp, end = 16.dp, top = if (index == 0) 18.dp else 5.dp,
+                bottom = if (index == memories.lastIndex) 22.dp else 17.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    AiHint(memoryTime(memory.occurredAt), Modifier.weight(1f, fill = false))
+                    if (memory.important) AiChip("关键事件", AiTint.ORANGE, compact = true)
+                }
+                Text(memory.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, lineHeight = 23.sp)
+                Text(memory.detail, color = AiTone.hint, fontSize = 14.sp, lineHeight = 23.sp)
+            }
         }
     }
 

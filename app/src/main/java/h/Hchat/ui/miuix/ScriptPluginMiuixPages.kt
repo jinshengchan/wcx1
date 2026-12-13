@@ -1,6 +1,7 @@
 package h.Hchat.ui.miuix
 
 import android.app.Activity
+import com.Johnny.wcx.ui.dashboard.*
 import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
@@ -628,6 +629,7 @@ private object ScriptPluginSettingsMiuixContent {
 @Composable
 fun ScriptPluginSettingsContent(
     context: Context,
+    runtimeRows: @Composable () -> Unit,
     onOpenReadme: (ScriptPluginRuntime.ScriptPlugin) -> Unit,
     onOpenMarket: () -> Unit,
     onOpenManager: () -> Unit,
@@ -672,31 +674,33 @@ fun ScriptPluginSettingsContent(
         val apiReady = runCatching { WeChatApis.database() }.getOrNull() != null
         val readinessDetail = runCatching { ScriptPluginRuntime.scriptApiReadinessDetail() }
             .getOrNull().orEmpty()
-        SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
-            PathSwitchRow(
-                globalEnabled,
-                "插件总开关",
-                "启动时加载已启用的插件。请仅加载可信来源的插件。",
-                onInfoClick = { showPluginRootDialog = true },
-            ) { next ->
-                val old = globalEnabled
-                globalEnabled = next
-                Thread({
-                    val result = ScriptPluginRuntime.setGlobalEnabled(context, next)
-                    Handler(Looper.getMainLooper()).post {
-                        if (result.isFailure) {
-                            globalEnabled = old
-                            Toast.makeText(
-                                context,
-                                "切换失败: ${result.exceptionOrNull()?.message}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            pluginListVersion++
-                        }
+        DashboardSection("运行环境", first = true)
+        DashboardCard {
+            DashboardRow(
+                "插件总开关", WcxIcons.Power, Tile.Green, summary = "仅控制插件运行", arrow = false,
+                toggle = {
+                    DashboardSwitch("插件总开关", globalEnabled) { next ->
+                        val old = globalEnabled
+                        globalEnabled = next
+                        Thread({
+                            val result = ScriptPluginRuntime.setGlobalEnabled(context, next)
+                            Handler(Looper.getMainLooper()).post {
+                                if (result.isFailure) {
+                                    globalEnabled = old
+                                    Toast.makeText(
+                                        context,
+                                        "切换失败: ${result.exceptionOrNull()?.message}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    pluginListVersion++
+                                }
+                            }
+                        }, "WCX-Script-Global").start()
                     }
-                }, "WCX-Script-Global").start()
-            }
+                },
+            ) { showPluginRootDialog = true }
+            runtimeRows()
         }
         if (showPluginRootDialog) {
             ScriptPluginPathDialog(
@@ -706,30 +710,23 @@ fun ScriptPluginSettingsContent(
                 onClose = { showPluginRootDialog = false }
             )
         }
-        SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "插件管理")
-        SettingsCard {
-            ActionRow("本地插件管理", "排序、置顶、导入导出与批量管理", onOpenManager)
-            ActionRow("在线插件", "浏览、安装或上传社区插件", onOpenMarket)
+        DashboardSection("插件")
+        DashboardCard {
+            DashboardRow("本地插件管理", WcxIcons.Folder, onClick = onOpenManager)
+            DashboardRow("在线插件", WcxIcons.Globe, Tile.Green, divider = true, onClick = onOpenMarket)
         }
-        SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "帮助与诊断")
-        SettingsCard {
-            ActionRow(
-                "脚本功能诊断",
-                if (apiReady) "数据库接口已就绪，查看其他检查项" else "未就绪：${readinessDetail.ifBlank { "微信 API 未解析" }}",
-                onOpenDiagnostics,
+        DashboardSection("帮助")
+        DashboardCard {
+            DashboardRow(
+                "脚本功能诊断", WcxIcons.Activity,
+                summary = if (apiReady) null else "未就绪：${readinessDetail.ifBlank { "微信 API 未解析" }}",
+                onClick = onOpenDiagnostics,
             )
-            ActionRow("脚本常见问题", "排查启用失败、脚本更新与重启问题", onOpenFaq)
+            DashboardRow("常见问题", WcxIcons.CircleHelp, divider = true, onClick = onOpenFaq)
         }
-        SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "本地插件(${plugins.size})")
-        SettingsCard {
-            if (plugins.isEmpty()) {
-                Text(
-                    text = "暂无插件",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                )
-            } else {
+        if (plugins.isNotEmpty()) {
+            DashboardSection("本地插件 · ${plugins.size}")
+            DashboardCard {
                 plugins.forEachIndexed { index, plugin ->
                     val checked = pluginEnabledStates[plugin.id]
                         ?: ScriptPluginRuntime.isPluginEnabled(context, plugin.id)
@@ -1912,53 +1909,6 @@ private fun showScriptPluginManagerError(context: Context, error: Throwable) {
 }
 
 @Composable
-private fun PathSwitchRow(
-    checked: Boolean,
-    title: String,
-    summary: String,
-    onInfoClick: () -> Unit,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    var pressed by remember { mutableStateOf(false) }
-    val pressFeedbackColor = rememberPressFeedbackColor(pressed)
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(pressFeedbackColor)
-                .responsiveTap(
-                    onClick = onInfoClick,
-                    onPressedChange = { pressed = it }
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                ClickHintTag()
-            }
-            Text(text = summary, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.padding(start = 12.dp)
-        )
-    }
-}
-
-@Composable
 private fun ScriptPluginRow(
     checked: Boolean,
     title: String,
@@ -2049,6 +1999,11 @@ private fun ScriptPluginPathDialog(
                         .clip(RoundedCornerShape(8.dp))
                         .background(MiuixTheme.colorScheme.surfaceVariant)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+                Text(
+                    text = "启动时加载已启用的插件。请仅加载可信来源的插件。",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 13.sp,
                 )
                 TextButton(
                     text = "复制路径",
@@ -5399,6 +5354,7 @@ private fun formatPluginMarketTime(value: String): String {
 @Composable
 fun ScriptPluginMiuixTabContent(
     context: Context,
+    runtimeRows: @Composable () -> Unit,
     onOpenManager: () -> Unit = {},
     onOpenMarket: () -> Unit = {},
     onOpenReadme: (ScriptPluginRuntime.ScriptPlugin) -> Unit = {},
@@ -5407,6 +5363,7 @@ fun ScriptPluginMiuixTabContent(
 ) {
     ScriptPluginSettingsMiuixContent.ScriptPluginSettingsContent(
         context = context,
+        runtimeRows = runtimeRows,
         onOpenReadme = onOpenReadme,
         onOpenMarket = onOpenMarket,
         onOpenManager = onOpenManager,

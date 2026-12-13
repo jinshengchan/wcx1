@@ -158,7 +158,7 @@ internal fun LazyListScope.digestGroupItems(
     }
 }
 
-private fun GroupDigestSummary.statusLabel(): String = when {
+internal fun GroupDigestSummary.statusLabel(): String = when {
     lastStatus == GroupDigestStatus.PAUSED -> lastError.ifBlank { "定时已暂停" }
     lastError.isNotBlank() -> lastError
     !enabled -> "定时已关闭"
