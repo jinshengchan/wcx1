@@ -142,6 +142,7 @@ class PanelDialogScope internal constructor(private val dialog: Dialog) {
 fun showPanelDialog(
     context: Context,
     onDismiss: () -> Unit = {},
+    fullScreen: Boolean = false,
     content: @Composable PanelDialogScope.() -> Unit,
 ) {
     val wrapped = CommonContextWrapper(context)
@@ -171,8 +172,11 @@ fun showPanelDialog(
             isAppearanceLightStatusBars = !wrapped.isDarkMode
             isAppearanceLightNavigationBars = !wrapped.isDarkMode
         }
-        addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        setDimAmount(0.3f)
+        if (fullScreen) clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        else {
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.3f)
+        }
         setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN,
@@ -185,7 +189,9 @@ fun showPanelDialog(
             setContent {
                 CompositionLocalProvider(LocalContext provides wrapped) {
                     InjectedUiTheme {
-                        Box(
+                        if (fullScreen) {
+                            Box(Modifier.fillMaxSize()) { scope.content() }
+                        } else Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .imePadding()

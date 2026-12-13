@@ -40,7 +40,7 @@ private var messageTarget by prefOption("msg_translate_target_lang", "中文")
 private var draftTarget by prefOption("input_translate_target_lang", "中文")
 
 internal fun showTranslationSettings(context: ComponentActivity) {
-    showTranslationBottomSheet(context) { dismiss ->
+    showTranslationSurface(context, fullScreen = true) { dismiss ->
         var engine by remember { mutableStateOf(Engine.fromValue(engineValue)) }
         var messageLang by remember { mutableStateOf(Lang.fromLabel(messageTarget)) }
         var draftLang by remember { mutableStateOf(Lang.fromLabel(draftTarget)) }

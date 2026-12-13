@@ -47,10 +47,15 @@ import com.Johnny.wcx.utils.android.baseActivity
 internal enum class TranslationPanelPhase { Ready, Loading, Result, Error, Stale }
 
 /** One ComponentDialog for the whole flow. The picker never starts a second window. */
-internal fun showTranslationBottomSheet(context: Context, content: @Composable (dismiss: () -> Unit) -> Unit) {
+internal fun showTranslationBottomSheet(context: Context, content: @Composable (dismiss: () -> Unit) -> Unit) =
+    showTranslationSurface(context, fullScreen = false, content = content)
+
+internal fun showTranslationSurface(
+    context: Context, fullScreen: Boolean, content: @Composable (dismiss: () -> Unit) -> Unit,
+) {
     val activity = context.baseActivity
     if (activity?.isFinishing == true || activity?.isDestroyed == true) return
-    showPanelDialog(context) {
+    showPanelDialog(context, fullScreen = fullScreen) {
         DisposableEffect(activity) {
             val lifecycle = activity?.let { LifecycleOwnerProvider.getOrCreate(it).lifecycle }
             val observer = LifecycleEventObserver { _, event ->
@@ -61,7 +66,8 @@ internal fun showTranslationBottomSheet(context: Context, content: @Composable (
         }
         ModuleTheme {
             CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                if (fullScreen) content(::dismiss)
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     // A short confirmation occupies less than the panel host's available height.
                     Spacer(Modifier.matchParentSize().clickable(indication = null, interactionSource = null, onClick = ::dismiss)
                         .clearAndSetSemantics { })
@@ -264,50 +270,86 @@ internal fun TranslationSettingsPanel(
 ) {
     var picker by remember { mutableStateOf<TranslationSetting?>(null) }
     val close = { picker = null }
-    when (picker) {
-        TranslationSetting.Service -> TranslationSheet("共用翻译服务", "仅保存选择，不会立即发送文字", WcxIcons.Globe, close) {
-            Choices(Engine.entries, engine, { it.displayLabel }) {
-                close()
-                if (engine != it) onEngineChange(it)
-            }
-            Text("AI 工具模型沿用 AI 助手的工具模型配置。", Modifier.padding(top = 8.dp),
-                color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.sp)
-        }
-        TranslationSetting.Message -> LanguagePicker(messageLang, false, close) {
-            close()
-            if (messageLang != it) onMessageLangChange(it)
-        }
-        TranslationSetting.Draft -> LanguagePicker(draftLang, false, close) {
-            close()
-            if (draftLang != it) onDraftLangChange(it)
-        }
-        null -> TranslationSheet("翻译设置", "两项功能共用服务，目标语言可分别设置", WcxIcons.Globe, onDismiss) {
-            SettingsSection("共用翻译服务") {
-                SettingRow("翻译服务", "两项功能使用相同服务", WcxIcons.Globe, value = engine.displayLabel) {
-                    picker = TranslationSetting.Service
+    BackHandler { if (picker != null) close() else onDismiss() }
+    Box(Modifier.fillMaxSize().background(Dashboard.canvas), contentAlignment = Alignment.BottomCenter) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+            .then(if (picker == null) Modifier else Modifier.clearAndSetSemantics { })) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(WcxIcons.ChevronLeft, "返回", Modifier.size(20.dp), tint = Dashboard.ink)
                 }
+                Text("聊天设置", color = Dashboard.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
-            SettingsSection("消息翻译") {
-                SettingRow("消息翻译", "长按文字或引用消息 → 翻译", WcxIcons.MessagesSquare,
-                    checked = messageEnabled, onToggle = onMessageEnabled)
-                DashboardDivider(49.dp)
-                SettingRow("默认目标语言", "只用于收到的消息", WcxIcons.Globe, value = messageLang.label) {
-                    picker = TranslationSetting.Message
+            DashboardDivider(0.dp)
+            Column(
+                Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+                    .verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 20.dp)
+                    .semantics { paneTitle = "翻译设置" },
+            ) {
+                Text("翻译设置", Modifier.padding(horizontal = 8.dp).semantics { heading() },
+                    color = Dashboard.ink, fontWeight = FontWeight.Bold, fontSize = 25.sp, lineHeight = 31.sp)
+                Text("两项功能共用服务，目标语言可分别设置", Modifier.padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 12.dp),
+                    color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                SettingsSection("共用翻译服务") {
+                    SettingRow("翻译服务", "两项功能使用相同服务", WcxIcons.Globe, value = engine.displayLabel) {
+                        picker = TranslationSetting.Service
+                    }
                 }
-            }
-            SettingsSection("边写边译") {
-                SettingRow("边写边译", "翻译草稿，不会自动发送", WcxIcons.NotebookPen, Tile.Purple,
-                    checked = draftEnabled, onToggle = onDraftEnabled)
-                DashboardDivider(49.dp)
-                SettingRow("默认目标语言", "只用于输入框草稿", WcxIcons.Globe, Tile.Purple, value = draftLang.label) {
-                    picker = TranslationSetting.Draft
+                SettingsSection("消息翻译") {
+                    SettingRow("消息翻译", "长按文字或引用消息 → 翻译", WcxIcons.MessagesSquare,
+                        checked = messageEnabled, onToggle = onMessageEnabled)
+                    DashboardDivider(49.dp)
+                    SettingRow("默认目标语言", "只用于收到的消息", WcxIcons.Globe, value = messageLang.label) {
+                        picker = TranslationSetting.Message
+                    }
                 }
+                SettingsSection("边写边译") {
+                    SettingRow("边写边译", "翻译草稿，不会自动发送", WcxIcons.NotebookPen, Tile.Purple,
+                        checked = draftEnabled, onToggle = onDraftEnabled)
+                    DashboardDivider(49.dp)
+                    SettingRow("默认目标语言", "只用于输入框草稿", WcxIcons.Globe, Tile.Purple, value = draftLang.label) {
+                        picker = TranslationSetting.Draft
+                    }
+                }
+                Text(
+                    "入口：开启「聊天输入栏增强」后，长按发送键或加号。仅打开设置不会发送文字。",
+                    Modifier.padding(start = 2.dp, end = 2.dp, top = 11.dp),
+                    color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.sp,
+                )
             }
-            Text(
-                "入口：开启「聊天输入栏增强」后，长按发送键或加号。仅打开设置不会发送文字。",
-                Modifier.padding(start = 2.dp, end = 2.dp, top = 11.dp),
-                color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.sp,
+        }
+        if (picker != null) {
+            Box(
+                Modifier.matchParentSize().background(Color(0xFF172235).copy(alpha = .24f))
+                    .clickable(indication = null, interactionSource = null, onClick = close).clearAndSetSemantics { },
             )
+            Box(Modifier.fillMaxWidth().fillMaxHeight(.72f), contentAlignment = Alignment.BottomCenter) {
+                when (picker) {
+                    TranslationSetting.Service -> TranslationSheet("共用翻译服务", "仅保存选择，不会立即发送文字", WcxIcons.Globe, close) {
+                        Choices(Engine.entries, engine, { it.displayLabel }) {
+                            close()
+                            if (engine != it) onEngineChange(it)
+                        }
+                        Text("AI 工具模型沿用 AI 助手的工具模型配置。", Modifier.padding(top = 8.dp),
+                            color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.sp)
+                    }
+                    TranslationSetting.Message -> LanguagePicker(messageLang, false, close) {
+                        close()
+                        if (messageLang != it) onMessageLangChange(it)
+                    }
+                    TranslationSetting.Draft -> LanguagePicker(draftLang, false, close) {
+                        close()
+                        if (draftLang != it) onDraftLangChange(it)
+                    }
+                    null -> Unit
+                }
+            }
         }
     }
 }
@@ -334,8 +376,8 @@ private fun SettingRow(
 ) {
     Row(
         Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
-            .heightIn(min = 54.dp).padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
+            .heightIn(min = 57.dp).padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         DashboardTile(icon, tile, 29.dp, 16.dp)
         Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
