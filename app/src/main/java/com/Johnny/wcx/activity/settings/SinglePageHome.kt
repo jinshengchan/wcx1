@@ -92,23 +92,17 @@ internal fun SinglePageHome(
         item(key = "activation") {
             SinglePageBanner(version) { onOpenSection(SettingsSection.DEVICE) }
         }
-        item(key = "search") {
-            Row(
-                Modifier.padding(top = 10.dp).fillMaxWidth().heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp)).background(Dashboard.card)
-                    .clickable(role = Role.Button, onClick = onSearch).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Icon(WcxIcons.Search, null, Modifier.size(19.dp), tint = Dashboard.muted)
-                Text("搜索功能，如语音转文字", color = Dashboard.muted, fontSize = 13.sp, lineHeight = 19.sp)
-            }
-        }
-        item(key = "navigation") {
-            SinglePageActions {
+        item(key = "tools") {
+            GridHeading("快捷入口")
+            SinglePageActions(topPadding = false) {
                 QuickAction("脚本", WcxIcons.SquareTerminal) { onOpenTab(2) }
                 QuickAction("日志", WcxIcons.ScrollText) { onOpenTab(3) }
                 QuickAction("设置", WcxIcons.Settings) { onOpenTab(4) }
+            }
+            SinglePageActions {
+                QuickAction("AI 助手", WcxIcons.Sparkles) { AiWorkbench.onClick(activity) }
+                QuickAction("主题工坊", WcxIcons.Palette) { ThemeStore.onClick(activity) }
+                QuickAction("模块自检", WcxIcons.Activity, onOpenModuleHealth)
             }
         }
         item(key = "stats") {
@@ -144,14 +138,6 @@ internal fun SinglePageHome(
                 }
             }
         }
-        item(key = "tools") {
-            GridHeading("快捷入口")
-            SinglePageActions(topPadding = false) {
-                QuickAction("AI 助手", WcxIcons.Sparkles) { AiWorkbench.onClick(activity) }
-                QuickAction("主题工坊", WcxIcons.Palette) { ThemeStore.onClick(activity) }
-                QuickAction("模块自检", WcxIcons.Activity, onOpenModuleHealth)
-            }
-        }
     }
 }
 
@@ -174,7 +160,7 @@ private fun SinglePageBanner(wechatVersion: String?, onDevice: () -> Unit) {
             Text(listOfNotNull(BuildConfig.VERSION_NAME, wechatVersion).joinToString(" · "),
                 color = ink, fontSize = 11.sp, lineHeight = 16.sp)
         }
-        Text("单页模式", Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(20.dp))
+        Text("设备与环境", Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(20.dp))
             .border(1.dp, ink.copy(alpha = .3f), RoundedCornerShape(20.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
             color = ink, fontSize = 11.sp, lineHeight = 16.sp)
     }

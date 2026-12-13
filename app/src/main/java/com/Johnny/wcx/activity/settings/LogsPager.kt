@@ -379,14 +379,11 @@ fun LogsPager(visible: Boolean = true) {
     val crashListState = rememberLazyListState()
     val nativeListState = rememberLazyListState()
     val listStates = listOf(runListState, crashListState, nativeListState)
-    val listState = listStates[kind.ordinal]
     val topJumpRequests = remember { LogKind.entries.map { mutableIntStateOf(0) } }
     val bottomJumpRequests = remember { LogKind.entries.map { mutableIntStateOf(0) } }
 
     // Bumping this key forces the visible tab to re-list its files and re-read the selection.
     var refreshKey by remember { mutableIntStateOf(0) }
-    // The file currently selected in the visible tab, hoisted so the toolbar can share/save it.
-    var currentFile by remember(kind) { mutableStateOf<Path?>(null) }
     var clearTarget by remember { mutableStateOf<Pair<LogKind, Int>?>(null) }
     clearTarget?.let { (target, count) ->
         val label = LOG_TABS[target.ordinal].first
@@ -412,17 +409,9 @@ fun LogsPager(visible: Boolean = true) {
     }
     var isRefreshing by remember { mutableStateOf(false) }
 
-    val save: () -> Unit = {
-        currentFile?.let { saveLogFile(context, it) }
-            ?: scope.launch { showToastSuspend("暂无可保存的日志") }
-    }
-    val share: () -> Unit = {
-        currentFile?.let { scope.launch { shareLogFile(context, it) } }
-            ?: scope.launch { showToastSuspend("暂无可分享的日志") }
-    }
     Column(Modifier.fillMaxSize().background(Dashboard.canvas)) {
         DashboardHeader("日志") {
-            val menuEntry = remember(listState) {
+            val menuEntry = remember(kind) {
                 DropdownEntry(
                     items = listOf(
                         DropdownItem(
@@ -439,16 +428,6 @@ fun LogsPager(visible: Boolean = true) {
                             text = "转到底部",
                             icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_bottom, null, m) },
                             onClick = { bottomJumpRequests[kind.ordinal].intValue++ },
-                        ),
-                        DropdownItem(
-                            text = "保存文件",
-                            icon = { m -> Icon(WcxIcons.Download, null, m) },
-                            onClick = { save() },
-                        ),
-                        DropdownItem(
-                            text = "分享文件",
-                            icon = { m -> Icon(WcxIcons.Share2, null, m) },
-                            onClick = { share() },
                         ),
                         DropdownItem(
                             text = "清空本类全部日志",
@@ -480,10 +459,7 @@ fun LogsPager(visible: Boolean = true) {
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             DashboardSegments(LOG_TABS.map { it.first }, selectedTab) { index ->
-                if (index != selectedTab) {
-                    currentFile = null
-                    selectedTab = index
-                }
+                selectedTab = index
             }
         }
         Crossfade(
@@ -500,7 +476,6 @@ fun LogsPager(visible: Boolean = true) {
                 isRefreshing = isRefreshing,
                 onRefreshingChange = { if (k == kind) isRefreshing = it },
                 onRefreshRequested = { refreshKey++ },
-                onCurrentFileChange = { if (k == kind) currentFile = it },
                 onSave = { saveLogFile(context, it) },
                 onShare = { scope.launch { shareLogFile(context, it) } },
             )
@@ -519,7 +494,6 @@ private fun LogTabContent(
     isRefreshing: Boolean,
     onRefreshingChange: (Boolean) -> Unit,
     onRefreshRequested: () -> Unit,
-    onCurrentFileChange: (Path?) -> Unit,
     onSave: (Path) -> Unit,
     onShare: (Path) -> Unit,
 ) {
@@ -547,7 +521,6 @@ private fun LogTabContent(
     var handledJump by remember(kind) { mutableIntStateOf(bottomJumpRequest) }
     var handledTop by remember(kind) { mutableIntStateOf(topJumpRequest) }
     var result by remember(selectedFile, request, refreshKey) { mutableStateOf<Result<ParsedLog>?>(null) }
-    LaunchedEffect(selectedFile) { onCurrentFileChange(selectedFile) }
 
     // A new selection/request owns its own result. Cancellation never publishes stale data,
     // and the small overview doesn't pay the cost of loading or parsing the complete file.
@@ -730,7 +703,7 @@ private fun LogTabContent(
                 }
             }
         }
-        if (selectedFile != null) {
+        if (visible && selectedFile != null) {
             LogFooter(
                 showFull = showFull,
                 canToggle = showFull || rowCount > 0 || loaded?.partial == true,
