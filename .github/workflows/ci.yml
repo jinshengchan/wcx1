@@ -312,18 +312,23 @@ jobs:
           cat artifacts/update.json
 
       - name: Generate changelog
-        id: changelog
         run: |
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD~1 2>/dev/null || echo "")
-          if [ -z "$PREV_TAG" ]; then
-            echo "prev_tag=" >> $GITHUB_OUTPUT
-            echo "changelog=首次发布" >> $GITHUB_OUTPUT
+          # 优先使用随版本审核的完整发布说明，不通过多行步骤输出传递 Markdown。
+          NOTES="docs/releases/${{ steps.version.outputs.tag }}.md"
+          if [ -f "$NOTES" ]; then
+            grep -q '[^[:space:]]' "$NOTES" || { echo "::error::发布说明为空：$NOTES"; exit 1; }
+            cp "$NOTES" artifacts/CHANGELOG.md
+            cp "$NOTES" artifacts/RELEASE.md
             exit 0
           fi
 
-          echo "prev_tag=${PREV_TAG}" >> $GITHUB_OUTPUT
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD~1 2>/dev/null || echo "")
+          if [ -z "$PREV_TAG" ]; then
+            echo "首次发布" > artifacts/CHANGELOG.md
+            exit 0
+          fi
 
-          COMMITS=$(git log ${PREV_TAG}..HEAD --pretty=format:"- %s" || echo "")
+          COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" || echo "")
 
           FEATURES=""
           FIXES=""
@@ -370,32 +375,27 @@ jobs:
           fi
 
           echo "$CHANGELOG" > artifacts/CHANGELOG.md
-          echo "changelog<<EOF" >> $GITHUB_OUTPUT
-          echo "$CHANGELOG" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
 
-          echo "Generated changelog:"
-          cat artifacts/CHANGELOG.md
+      - name: Wrap automatic changelog when no reviewed notes exist
+        run: |
+          if [ -f artifacts/RELEASE.md ]; then exit 0; fi
+          {
+            printf '## WCX %s\n\n正式发行版本\n\n提交 SHA: `%s`\n\n' '${{ steps.version.outputs.tag }}' '${{ steps.version.outputs.hash }}'
+            cat artifacts/CHANGELOG.md
+            printf '\n### 📦 下载\n- 下方 Assets 中下载对应架构的 APK\n- update.json 供模块内置更新器使用\n'
+          } > artifacts/RELEASE.md
 
       - name: Create Release and upload APK
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: WCX ${{ steps.version.outputs.tag }}
-          body: |
-            ## WCX ${{ steps.version.outputs.tag }}
-
-            正式发行版本
-
-            提交 SHA: `${{ steps.version.outputs.hash }}`
-
-            ${{ steps.changelog.outputs.changelog }}
-
-            ### 📦 下载
-            - 下方 Assets 中下载对应架构的 APK
-            - update.json 供模块内置更新器使用
+          target_commitish: ${{ github.sha }}
+          body_path: artifacts/RELEASE.md
+          fail_on_unmatched_files: true
           files: |
-            artifacts/*.apk
+            artifacts/wcx-${{ steps.version.outputs.tag }}-standard-v8a.apk
+            artifacts/wcx-${{ steps.version.outputs.tag }}-legacy-v8a.apk
             artifacts/update.json
             artifacts/CHANGELOG.md
           prerelease: false
