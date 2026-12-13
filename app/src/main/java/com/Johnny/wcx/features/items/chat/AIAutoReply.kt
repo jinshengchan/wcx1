@@ -91,11 +91,13 @@ import java.util.Collections
 object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
 
     private const val TAG = "AIAutoReply"
+    private const val ASSISTANT = "你是一个乐于助人的AI助手，请用简洁友好的语气回复用户的消息。"
+    private const val CHAT_STYLE = "用简短、自然的日常聊天语气代拟一条回复，直接回应对方。不要冒充本人、编造事实、代作承诺或透露个人资料；拿不准时请对方补充。"
 
     private var contextEnabled by prefOption("ai_reply_context", false)
     private var systemPrompt by prefOption(
         "ai_reply_system_prompt",
-        "你是一个乐于助人的AI助手，请用简洁友好的语气回复用户的消息。"
+        ASSISTANT
     )
     private var enableForPrivate by prefOption("ai_reply_enable_private", true)
     private var enableForGroup by prefOption("ai_reply_enable_group", false)
@@ -203,7 +205,7 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
             var localUseWhitelist by remember { mutableStateOf(useWhitelist) }
             var showGroupSelector by remember { mutableStateOf(false) }
             var showPrivateContactSelector by remember { mutableStateOf(false) }
-            var showFavMenu by remember { mutableStateOf(false) }
+            var styleMenu by remember { mutableStateOf(false) }
             var localPrivateChatMode by remember { mutableStateOf(privateChatMode) }
             var localAllowStranger by remember { mutableStateOf(allowStrangerPrivateReply) }
             var showDebugLog by remember { mutableStateOf(false) }
@@ -252,25 +254,24 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
                         ) {
                             Text("AI 自动回复设置")
                             Box {
-                                IconButton(onClick = { showFavMenu = true }) {
+                                IconButton(onClick = { styleMenu = true }) {
                                     Icon(
                                         imageVector = MaterialSymbols.Outlined.More_vert,
-                                        contentDescription = "更多"
+                                        contentDescription = "选择提示词模板"
                                     )
                                 }
                                 DropdownMenu(
-                                    expanded = showFavMenu,
-                                    onDismissRequest = { showFavMenu = false }
+                                    expanded = styleMenu,
+                                    onDismissRequest = { styleMenu = false }
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text("从收藏中选择回复") },
-                                        onClick = {
-                                            showFavMenu = false
-                                            // TODO: 接入 WeMessageApi 或新增 FavApi 获取微信收藏列表
-                                            //       当前项目中没有可用的微信收藏读取 API，待后续实现
-                                            showToast("暂未接入微信收藏 API")
-                                        }
-                                    )
+                                    DropdownMenuItem(text = { Text("使用自然聊天提示词") }, onClick = {
+                                        localPrompt = CHAT_STYLE
+                                        styleMenu = false
+                                    })
+                                    DropdownMenuItem(text = { Text("恢复助手提示词") }, onClick = {
+                                        localPrompt = ASSISTANT
+                                        styleMenu = false
+                                    })
                                 }
                             }
                         }
@@ -401,10 +402,10 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
                             ListItem(
                                 modifier = Modifier.clickable { localContext = !localContext },
                                 headlineContent = { Text("携带最近 6 条文本上下文") },
-                                supportingContent = { Text("仅发送触发消息之前的记录，默认关闭") },
+                                supportingContent = { Text("仅取本会话触发前的记录；群成员以临时编号区分。默认关闭。") },
                                 trailingContent = { Switch(checked = localContext, onCheckedChange = null) },
                             )
-                            Text("自动回复：每会话请求间隔至少 15 秒，全局每分钟最多 10 次；失败不自动重试。")
+                            Text("普通自动回复仅在亮屏时生效。每会话请求间隔至少 15 秒，全局每分钟最多 10 次；失败不自动重试。")
                             Text("回复延迟", style = MaterialTheme.typography.titleSmall)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -699,8 +700,8 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
         val image = msg.typeCode == MessageRendering.TYPE_IMAGE
         val friendText = msg.typeCode == MessageRendering.TYPE_TEXT &&
             msg.content.trimStart().let { it.isNotEmpty() && !it.startsWith("<") }
-        val eventAccount = if (privateChat) runCatching { WeApi.selfWxId }.getOrNull() else null
-        val freshFriend = privateChat && !eventAccount.isNullOrBlank() && eventAccount != talker &&
+        val eventAccount = runCatching { WeApi.selfWxId }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        val freshFriend = privateChat && eventAccount != talker &&
             (image || friendText) && System.currentTimeMillis() / 1000 - MessageRendering.toSeconds(msg.createTime) in -10L..120L
         val legacy = configuredEnabled && msg.type?.isText == true && fresh(msg)
         if (image) {
@@ -710,7 +711,7 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
         if (!freshFriend && !legacy) return
         tasks.schedule(msg.talker, msg.id) { ticket ->
             try {
-                val profile = eventAccount?.let { AiProfileStore.readProfile(msg.talker, it) }
+                val profile = if (privateChat) AiProfileStore.readProfile(msg.talker, eventAccount) else null
                 if (profile?.autoReplyEnabled == true) {
                     if (!freshFriend) return@schedule
                     val access = AiSuggestEngine.access(msg.talker, AiConfig.Purpose.FRIEND_AUTO_REPLY, profile)
@@ -723,32 +724,34 @@ object AIAutoReply : ClickableFeature(), WeDatabaseListenerApi.IInsertListener {
                 val cfg = config()
                 if (!cfg.provider.hasCredentials || cfg.provider.model.isBlank() || msg.actualContent.length > 8000) return@schedule
                 fun permitted(): Boolean = AiConfig.isMasterEnabled && tasks.current(ticket) && cfg == config() &&
-                    (eventAccount.isNullOrBlank() || eventAccount == WeApi.selfWxId) &&
+                    eventAccount == WeApi.selfWxId &&
                     allowed(msg, !msg.isInGroupChat && WeDatabaseApi.getFriend(msg.sender) == null)
                 if (!permitted()) return@schedule
                 delay(maxOf(replyDelay.coerceIn(0, 10_000).toLong(), tasks.cooldown(ticket)))
                 requestSlots.withPermit {
                     if (!permitted()) return@withPermit
+                    val incoming = if (msg.isInGroupChat) ReplySpeakers.body(msg.content) else msg.actualContent
                     val clean = when {
                         msg.isInGroupChat && triggerMode == TriggerMode.AT_ONLY.value ->
-                            msg.actualContent.replace("@${WeApi.selfWxId}", "")
+                            incoming.replace("@${WeApi.selfWxId}", "")
                                 .replace("@${WeDatabaseApi.getDisplayName(WeApi.selfWxId)}", "").trim()
                         msg.isInGroupChat && triggerMode == TriggerMode.KEYWORD.value ->
-                            msg.actualContent.replace(groupTriggerKeyword, "").trim()
-                        else -> msg.actualContent.trim()
+                            incoming.replace(groupTriggerKeyword, "").trim()
+                        else -> incoming.trim()
                     }
                     if (clean.isBlank()) return@withPermit
-                    val history = if (cfg.context) ReplyContext.load(msg.talker, msg.id, msg.createTime, 6) else emptyList()
+                    val speakers = if (cfg.context && msg.isInGroupChat) ReplySpeakers() else null
+                    val history = if (cfg.context) ReplyContext.load(msg.talker, msg.id, msg.createTime, 6, speakers) else emptyList()
                     if (!permitted() || !tasks.reserveRequest(ticket)) return@withPermit
                     com.Johnny.wcx.ai.AiImportantAlerts.record(msg.talker, clean)
-                    val reply = callAI(cfg, clean, history)
+                    val reply = callAI(cfg, speakers?.render(msg.content, clean) ?: clean, history)
                     if (reply.isBlank() || reply.length > 4000 || !permitted()) return@withPermit
                     // Final checks are adjacent to enqueueing. Do not retry uncertain send results.
                     val stranger = !msg.isInGroupChat && WeDatabaseApi.getFriend(msg.sender) == null
-                    val optedIn = eventAccount?.let { AiProfileStore.readProfile(msg.talker, it)?.autoReplyEnabled }
+                    val optedIn = if (privateChat) AiProfileStore.readProfile(msg.talker, eventAccount)?.autoReplyEnabled else false
                     withContext(Dispatchers.Main) {
                         if (AiConfig.isMasterEnabled && optedIn != true && tasks.current(ticket) && cfg == config() && allowed(msg, stranger) &&
-                            (eventAccount.isNullOrBlank() || eventAccount == WeApi.selfWxId)) {
+                            eventAccount == WeApi.selfWxId) {
                             enqueueReply(msg.talker, cfg.prefix + reply)
                         }
                     }

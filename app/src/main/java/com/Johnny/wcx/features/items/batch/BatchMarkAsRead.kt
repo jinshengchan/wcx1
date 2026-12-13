@@ -1,18 +1,14 @@
 package com.Johnny.wcx.features.items.batch
 
 import androidx.activity.ComponentActivity
-import com.Johnny.wcx.features.api.core.WeConversationApi
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
+import com.Johnny.wcx.features.items.beautify.WeChatQuickActions
 import com.Johnny.wcx.ui.content.ContactsSelector
 import com.Johnny.wcx.ui.utils.showComposeDialog
-import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
-import com.Johnny.wcx.utils.android.showToastSuspend
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @Feature(
     name = "批量标为已读",
@@ -21,12 +17,16 @@ import kotlinx.coroutines.launch
 )
 object BatchMarkAsRead : ClickableFeature() {
 
-    private const val TAG = "BatchMarkAsRead"
-
     override val noSwitchWidget = true
 
     override fun onClick(context: ComponentActivity) {
-        val contacts = WeDatabaseApi.getFriends() + WeDatabaseApi.getGroups()
+        val account = runCatching { WeApi.selfWxId }.getOrNull().orEmpty()
+        val contacts = runCatching {
+            check(account.isNotBlank() && WeDatabaseApi.isReady)
+            val list = WeDatabaseApi.getFriends() + WeDatabaseApi.getGroups()
+            check(WeApi.selfWxId == account)
+            list
+        }.getOrElse { return showToast("微信账号或消息库尚未就绪") }
 
         showComposeDialog(context) {
             ContactsSelector(
@@ -40,22 +40,11 @@ object BatchMarkAsRead : ClickableFeature() {
                         return@ContactsSelector
                     }
 
+                    val selected = selectedWxIds.toSet()
                     onDismiss()
-                    markAsRead(selectedWxIds)
+                    WeChatQuickActions.markReadAsync(selected, account)
                 }
             )
-        }
-    }
-
-    private fun markAsRead(wxIds: Set<String>) {
-        // These are local DB writes (no server CGI), so no rate-limit pacing is needed.
-        CoroutineScope(Dispatchers.IO).launch {
-            wxIds.forEach { wxId ->
-                runCatching { WeConversationApi.markAsRead(wxId) }
-                    .onFailure { WeLogger.e(TAG, "failed to mark $wxId as read", it) }
-            }
-            WeConversationApi.reloadConversations()
-            showToastSuspend("已将 ${wxIds.size} 个对话标为已读")
         }
     }
 }

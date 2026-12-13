@@ -69,6 +69,7 @@ internal object AiConfig {
         internal val apiKey: String,
         internal val model: String,
         internal val protocol: AiWireProtocol,
+        internal val options: AiServiceOptions,
     )
 
     data class Selection(
@@ -147,7 +148,10 @@ internal object AiConfig {
         } else {
             fingerprint(provider.id, endpoint.toString(), provider.model, provider.protocol.id)
         }
-        return Binding(fingerprint, account, purpose, provider.name, endpoint, provider.key, provider.model, provider.protocol)
+        // A custom header may select a different organisation/tenant: require a new schedule consent.
+        val idWithHeaders = if (provider.options.headers.isBlank()) fingerprint else this.fingerprint(fingerprint, provider.options.headers)
+        return Binding(idWithHeaders, account, purpose, provider.name, endpoint, provider.key, provider.model,
+            provider.protocol, provider.options)
     }
 
     private fun fingerprint(vararg fields: String): String = MessageDigest.getInstance("SHA-256")
@@ -156,7 +160,7 @@ internal object AiConfig {
 
     fun isCurrent(binding: Binding): Boolean {
         val current = capture(binding.purpose) ?: return false
-        return current.account == binding.account && current.id == binding.id && current.apiKey == binding.apiKey
+        return current.account == binding.account && current.id == binding.id && current.apiKey == binding.apiKey && current.options == binding.options
     }
 
     fun chatWithTools(
@@ -193,14 +197,15 @@ internal object AiConfig {
                 else -> null
             }
             val body = if (selected.protocol == AiWireProtocol.CHAT) {
-                requestBody(selected.model, messages, tools, temperature, replyOptions, reasoningEffort)
+                selected.options.chat(requestBody(selected.model, messages, tools, temperature, replyOptions, reasoningEffort))
             } else {
                 selected.protocol.body(selected.model, messages, tools, replyOptions?.temperature ?: temperature,
                     replyOptions?.maxTokens?.takeIf { it > 0 })
             }
             val hasImageInput = messages.any { it.dataImageUrls().isNotEmpty() }
             val hasToolInput = !tools.isNullOrEmpty() || messages.any { it.toolCallId != null || !it.toolCalls.isNullOrEmpty() }
-            val response = compatibleRequest(selected, body, readTimeoutMs, hasImageInput, hasToolInput, canContinue)
+            val timeout = selected.options.timeoutSeconds?.times(1000) ?: readTimeoutMs
+            val response = compatibleRequest(selected, body, timeout, hasImageInput, hasToolInput, canContinue)
             if (response == null) ChatResult(null, "请求授权、模型配置或微信账号已变更，请重新启动任务")
             else if (!isCurrent(selected) || !canContinue()) ChatResult(null, "模型配置或微信账号已变更，请重新启动任务")
             else if (selected.protocol == AiWireProtocol.CHAT) parseResponse(response)
@@ -224,7 +229,9 @@ internal object AiConfig {
         canContinue: () -> Boolean,
     ): String? {
         var body = initialBody
-        val requestBuilder = binding.protocol.request(binding.endpoint, binding.apiKey)
+        val requestBuilder = binding.options.configure(
+            binding.protocol.request(binding.endpoint, binding.apiKey), binding.endpoint.isHttps,
+        )
         while (true) {
             val sent = body.keys.intersect(when (binding.protocol) {
                 AiWireProtocol.CHAT -> compatibilityParameters

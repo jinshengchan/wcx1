@@ -1,9 +1,10 @@
 package com.Johnny.wcx.utils.crash
 
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.readLogHeader
+import com.Johnny.wcx.utils.readLogWindow
 import com.Johnny.wcx.utils.fs.KnownPaths
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -15,7 +16,6 @@ import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.getLastModifiedTime
-import kotlin.io.path.inputStream
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -75,9 +75,7 @@ object CrashLogsManager {
 
     fun crashLogs(native: Boolean): List<Path> = allCrashLogs.filter { file ->
         val isNative = file.name.startsWith(NATIVE_CRASH_LOG_PREFIX) || runCatching {
-            file.inputStream().bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
-                lines.take(8).any { it.trim() == "Crash Type: NATIVE" }
-            }
+            readLogHeader(file).lineSequence().take(8).any { it.trim() == "Crash Type: NATIVE" }
         }.getOrDefault(false)
         isNative == native
     }
@@ -95,22 +93,10 @@ object CrashLogsManager {
         return try {
             if (!logFile.exists() || !logFile.isRegularFile()) return null
 
-            val fileSize = logFile.fileSize()
-            if (fileSize > MAX_LOG_CONTENT_SIZE) {
-                WeLogger.w(
-                    TAG,
-                    "crash log file is too large ($fileSize bytes), reading first $MAX_LOG_CONTENT_SIZE bytes"
-                )
-                val buffer = ByteArray(MAX_LOG_CONTENT_SIZE)
-                val bytesRead = logFile.inputStream().use { it.read(buffer) }
-                String(buffer, 0, bytesRead, StandardCharsets.UTF_8) +
-                        "\n\n========================================\n" +
-                        "【提示】日志内容过长，此处仅展示部分内容。\n" +
-                        "请点击「导出文件」以保存完整日志。\n" +
-                        "========================================"
-            } else {
-                logFile.readText()
-            }
+            val preview = readLogWindow(logFile, run = false, full = false)
+            if (preview.partialPreview) {
+                preview.text + "\n\n仅展示报告开头，可在「日志」中查看或保存完整文件。"
+            } else preview.text
         } catch (e: IOException) {
             WeLogger.e(TAG, "failed to read crash log", e)
             null
@@ -244,5 +230,4 @@ object CrashLogsManager {
     private const val PENDING_CRASH_FLAG = "pending_crash.flag"
     private const val PENDING_JAVA_CRASH_FLAG = "pending_java_crash.flag"
     private const val MAX_LOG_FILES = 50
-    private const val MAX_LOG_CONTENT_SIZE = 30 * 1024
 }

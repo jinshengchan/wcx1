@@ -7,7 +7,6 @@ import com.Johnny.wcx.features.api.ui.WeChatMessageContextMenuApi
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.ui.utils.UndoIcon
-import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
 
 @Feature(name = "批量撤回", categories = ["聊天"], description = "向消息长按菜单添加菜单项, 可批量撤回消息")
@@ -30,14 +29,8 @@ object BatchRevoke : SwitchFeature(), WeChatMessageContextMenuApi.IMenuItemsProv
                 multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Adapted(
                     isSupported = { true },
                     onClick = { view, _, msgs ->
-                        // yeah i know this is very cursed; this is the sequelae of writing too much python
-                        val succeeded = msgs.sumOf { msg ->
-                            runCatching { WeMessageApi.revokeMsg(msg); 1 }
-                                .getOrElse {
-                                    WeLogger.e("BatchRevoke", "failed to revoke msgId=${msg.id}", it); 0
-                                }
-                        }
-                        showToast(view.context, "已撤回 $succeeded/${msgs.size} 条消息")
+                        val submitted = msgs.count { WeMessageApi.revokeMsg(it) }
+                        showToast(view.context, "已提交撤回 $submitted/${msgs.size} 条，仅限本人发送的消息")
                     }
                 )
             ) { _, _, _ ->

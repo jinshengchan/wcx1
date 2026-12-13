@@ -51,7 +51,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import com.Johnny.wcx.BuildConfig
 import com.Johnny.wcx.features.api.core.WeApi
-import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
@@ -186,19 +185,21 @@ object HomeSidePanelFeature : ClickableFeature() {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
         override fun onActivityStarted(activity: Activity) {}
         override fun onActivityResumed(activity: Activity) {
-            if (!masterEnabled) return
+            if (!masterEnabled || activity.isFinishing || activity.isDestroyed) return
             try {
                 if (activity.javaClass.name == "com.tencent.mm.ui.LauncherUI") {
-                    // 注册 Fragment 监听（每次进入 LauncherUI 都注册一次，幂等）
-                    registerFragmentCallbacks(activity)
                     if (attachedActivity !== activity) {
+                        attachedActivity?.let(::unregisterFragmentCallbacks)
                         removeAllViews()
                         attachedActivity = activity
                     }
+                    // Bind once to this LauncherUI, not a destroyed or replaced one.
+                    registerFragmentCallbacks(activity)
                     updateVisibility()
                 } else {
                     // 非 LauncherUI（如 ChattingUI 等子 Activity）进入前台，强制移除侧滑栏
-                    if (attachedActivity === activity || panelRootView != null) {
+                    if (attachedActivity != null || panelRootView != null) {
+                        attachedActivity?.let(::unregisterFragmentCallbacks)
                         removeAllViews()
                         attachedActivity = null
                     }
@@ -252,8 +253,8 @@ object HomeSidePanelFeature : ClickableFeature() {
             if (!fragmentCallbacksRegistered) return
             val fragAct = act as? FragmentActivity ?: return
             fragAct.supportFragmentManager.unregisterFragmentLifecycleCallbacks(fragmentCallbacks)
-            fragmentCallbacksRegistered = false
         } catch (e: Throwable) { WeLogger.e(TAG, "unregisterFragmentCallbacks 异常", e) }
+        finally { fragmentCallbacksRegistered = false }
     }
 
     /**
@@ -503,12 +504,12 @@ object HomeSidePanelFeature : ClickableFeature() {
         if (!BuildConfig.BEAUTIFY_ENABLED) {
             WeLogger.w(TAG, "侧边栏功能编译开关已关闭，跳过启用"); return
         }
+        masterEnabled = true
         if (sidePanelMode == 2) {
             WeLogger.i(TAG, "侧边栏实现方式为方式二（WeKit 版），启用 WeKit 负一屏面板")
             HomeSidePanel.installPanel()
             return
         }
-        masterEnabled = true
         registerActivityCallbacks()
         runOnUiThread {
             val activity = getTopMostActivity() ?: return@runOnUiThread
@@ -519,7 +520,10 @@ object HomeSidePanelFeature : ClickableFeature() {
     override fun onDisable() {
         HomeSidePanel.uninstallPanel()
         masterEnabled = false
+        // The inner settings toggle may call onDisable directly, outside BaseFeature.disable().
+        if (gestureHookInstalled) unhookAll()
         gestureHookInstalled = false
+        attachedActivity?.let(::unregisterFragmentCallbacks)
         unregisterActivityCallbacks()
         removeAllViews()
         attachedActivity = null
@@ -1493,27 +1497,10 @@ private fun isHomeTabClass(className: String): Boolean {
         }
     }
 
-    /** 在后台线程清理未读，避免遍历会话数据库时阻塞微信主线程。 */
-    private fun markAllConversationsRead(act: Activity) {
-        Thread({
-            try {
-                WeConversationApi.markAllAsRead()
-                mainHandler.post {
-                    if (!act.isFinishing) Toast.makeText(act, "已将全部未读消息标为已读", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "清空未读异常", e)
-                mainHandler.post {
-                    if (!act.isFinishing) Toast.makeText(act, "清空未读失败，请查看日志", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }, "WCX-MarkAllRead").start()
-    }
-
     /** 执行 slot 绑定的功能跳转 */
     private fun executeSlotTarget(act: Activity, slot: SlotConfig) {
         when (slot.targetActivity) {
-            "__clear_unread__" -> markAllConversationsRead(act)
+            "__clear_unread__" -> WeChatQuickActions.markAllReadAsync(act)
             "__group_member__" -> {
                 // 旧版本保存过该占位目标；明确反馈而不是伪装成已经打开设置。
                 Toast.makeText(act, "该快捷功能尚未接入，请长按图标选择其他功能", Toast.LENGTH_LONG).show()
@@ -1529,7 +1516,7 @@ private fun isHomeTabClass(className: String): Boolean {
         if (momentsEntryEnabled) list.add(FeatureEntry(MaterialSymbols.OutlinedFilled.Favorite, "朋友圈") { startActivityByName(act, "com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI") })
         if (videoEntryEnabled) list.add(FeatureEntry(MaterialSymbols.OutlinedFilled.Movie, "视频号") { startActivityByName(act, "com.tencent.mm.plugin.finder.ui.FinderHomeAffinityUI") })
         if (clearUnreadEnabled) list.add(FeatureEntry(MaterialSymbols.OutlinedFilled.Check_circle, "清空未读") {
-            markAllConversationsRead(act)
+            WeChatQuickActions.markAllReadAsync(act)
         })
         if (wcxSettingsEnabled) list.add(FeatureEntry(MaterialSymbols.OutlinedFilled.Settings, "WCX 设置") {
             try {

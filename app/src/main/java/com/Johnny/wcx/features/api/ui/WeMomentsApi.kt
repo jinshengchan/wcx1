@@ -5,6 +5,7 @@ package com.Johnny.wcx.features.api.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
@@ -23,6 +24,7 @@ import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexConstructor
 import com.Johnny.wcx.dexkit.dsl.dexField
 import com.Johnny.wcx.dexkit.dsl.dexMethod
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.net.models.protobuf.TimelineObjectProto
 import com.Johnny.wcx.features.api.ui.WeMomentsApi.buildMusicTimelineBundle
 import com.Johnny.wcx.features.core.ApiFeature
@@ -937,6 +939,49 @@ object WeMomentsApi : ApiFeature(), IResolveDex {
         return runCatching {
             snsInfo.reflekt().firstMethodOrNull { name = "isAd"; parameters(); superclass() }?.invoke() as? Boolean == true
         }.getOrElse { false }
+    }
+
+    /**
+     * Query the current host-owned SNS storage without opening a database file or caching a
+     * storage object across account switches. A valid empty cursor is different from unavailable.
+     */
+    internal fun readMomentCacheIds(account: String, sql: String, args: Array<String>): List<Long>? {
+        if (account.isBlank() || WeApi.selfWxId != account) return null
+        val storage = runCatching { methodGetSnsInfoStorage.method.invoke(null) }.getOrNull() ?: return null
+        fun read(target: Any): List<Long>? = runCatching {
+            val cursor = when (target) {
+                is com.tencent.wcdb.database.SQLiteDatabase -> target.rawQuery(sql, args)
+                is android.database.sqlite.SQLiteDatabase -> target.rawQuery(sql, args)
+                else -> {
+                    val candidates = (target.javaClass.declaredMethods.asList() + target.javaClass.methods)
+                        .filter { !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) &&
+                            Cursor::class.java.isAssignableFrom(it.returnType) &&
+                            it.parameterTypes.contentEquals(arrayOf(String::class.java, Array<String>::class.java))
+                        }.distinctBy { it.name }
+                    val query = candidates.firstOrNull { it.name == "rawQuery" }
+                        ?: candidates.singleOrNull() ?: return null
+                    query.isAccessible = true
+                    query.invoke(target, sql, args) as? Cursor
+                }
+            } ?: return null
+            cursor.use { rows ->
+                buildList {
+                    while (rows.moveToNext()) add(rows.getLong(0))
+                }
+            }
+        }.getOrNull()
+
+        val rows = read(storage) ?: storage.javaClass.declaredFields.asSequence()
+            .filterNot { it.type.isPrimitive || Modifier.isStatic(it.modifiers) }
+            .mapNotNull { field ->
+                if (WeApi.selfWxId != account) return@mapNotNull null
+                runCatching {
+                    field.isAccessible = true
+                    field.get(storage)
+                }.getOrNull()?.let(::read)
+            }.firstOrNull()
+        if (WeApi.selfWxId != account) return null
+        return rows
     }
 
     fun getSnsInfoBySnsId(snsId: Long): Any? {

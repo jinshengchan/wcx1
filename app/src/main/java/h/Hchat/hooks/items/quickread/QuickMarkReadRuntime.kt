@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import com.Johnny.wcx.utils.HostInfo
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.model.WeChatMessage
@@ -413,7 +414,11 @@ object QuickMarkReadRuntime {
                 FindMethod().apply {
                     matcher(
                         MethodMatcher().apply {
-                            usingEqStrings("updateUnreadByTalker %s", "unReadMuteCount", "atCount")
+                            if (HostInfo.versionName == "8.0.80") {
+                                usingEqStrings("MicroMsg.ConversationStorage", "atCount", "UnReadInvite")
+                            } else {
+                                usingEqStrings("updateUnreadByTalker %s", "unReadMuteCount", "atCount")
+                            }
                         }
                     )
                 }

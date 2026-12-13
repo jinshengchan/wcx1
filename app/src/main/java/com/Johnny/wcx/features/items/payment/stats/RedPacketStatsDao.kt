@@ -6,13 +6,6 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 
-/** Room 聚合查询结果：笔数与总额。 */
-data class RedPacketAgg(
-    val count: Long = 0L,
-    val total: Double = 0.0,
-    val missedCount: Long = 0L,
-)
-
 @Dao
 interface RedPacketStatsDao {
 
@@ -47,31 +40,45 @@ interface RedPacketStatsDao {
         }
     }
 
-    /** 累计统计（全部记录）。 */
+    // v1 中没有账号标记的记录原样保留，不能随意归到当前账号，也不连带清空。
+    @Query("SELECT MIN(timestamp) FROM red_packet_records WHERE accountId = :accountId")
+    suspend fun firstTimestamp(accountId: String): Long?
+
     @Query(
-        "SELECT COUNT(*) - COUNT(missedReason) AS count, COALESCE(SUM(money), 0) AS total, " +
-            "COUNT(missedReason) AS missedCount " +
-            "FROM red_packet_records"
+        """
+        SELECT COUNT(*) - COUNT(missedReason) AS count,
+               COALESCE(SUM(CASE WHEN missedReason IS NULL THEN ROUND(money * 100) ELSE 0 END), 0) / 100.0 AS total,
+               COUNT(missedReason) AS missedCount
+        FROM red_packet_records
+        WHERE accountId = :accountId AND timestamp >= :start AND timestamp < :end
+        """
     )
-    suspend fun totalStats(): RedPacketAgg
+    suspend fun stats(accountId: String, start: Long, end: Long): RedPacketAgg
 
-    /** 今日统计（自 [startMillis] 起的记录）。 */
     @Query(
-        "SELECT COUNT(*) - COUNT(missedReason) AS count, COALESCE(SUM(money), 0) AS total, " +
-            "COUNT(missedReason) AS missedCount " +
-            "FROM red_packet_records WHERE timestamp >= :startMillis"
+        """
+        SELECT timestamp, CASE WHEN missedReason IS NULL THEN money ELSE NULL END AS received
+        FROM red_packet_records
+        WHERE accountId = :accountId AND timestamp >= :start AND timestamp < :end
+        """
     )
-    suspend fun sinceStats(startMillis: Long): RedPacketAgg
+    suspend fun amounts(accountId: String, start: Long, end: Long): List<PacketAmount>
 
-    /** 最近的记录（统计页列表展示用，按时间倒序）。 */
-    @Query("SELECT * FROM red_packet_records ORDER BY timestamp DESC LIMIT :limit")
-    suspend fun recentRecords(limit: Int): List<RedPacketRecordEntity>
+    /** 页面只读最近 200 笔；导出用 LIMIT -1，范围仍受账号和日期约束。 */
+    @Query(
+        """
+        SELECT * FROM red_packet_records
+        WHERE accountId = :accountId AND timestamp >= :start AND timestamp < :end
+        ORDER BY timestamp DESC, id DESC LIMIT :limit
+        """
+    )
+    suspend fun records(accountId: String, start: Long, end: Long, limit: Int): List<RedPacketRecordEntity>
 
-    /** 全部记录（导出用，按时间倒序）。 */
-    @Query("SELECT * FROM red_packet_records ORDER BY timestamp DESC")
-    suspend fun allRecords(): List<RedPacketRecordEntity>
-
-    /** 清空全部记录。 */
-    @Query("DELETE FROM red_packet_records")
-    suspend fun clearAll()
+    @Query(
+        """
+        DELETE FROM red_packet_records
+        WHERE accountId = :accountId AND timestamp >= :start AND timestamp < :end
+        """
+    )
+    suspend fun clear(accountId: String, start: Long, end: Long): Int
 }

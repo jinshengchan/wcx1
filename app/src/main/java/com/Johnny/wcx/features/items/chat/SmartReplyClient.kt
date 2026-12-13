@@ -79,7 +79,7 @@ internal object SmartReplyClient {
             }
             .build()
     }
-    enum class Owner { MANUAL, AUTO, MODELS, FRIEND_ARCHIVE, FRIEND_SUGGEST, FRIEND_AUTO_REPLY, GROUP_DIGEST, TOOLS, TRANSLATION }
+    enum class Owner { MANUAL, AUTO, MODELS, TEST, FRIEND_ARCHIVE, FRIEND_SUGGEST, FRIEND_AUTO_REPLY, GROUP_DIGEST, TOOLS, TRANSLATION }
     private val calls = ConcurrentHashMap<Call, Owner>()
 
     fun cancel(owner: Owner) = calls.forEach { (call, caller) -> if (caller == owner) call.cancel() }
@@ -116,9 +116,10 @@ internal object SmartReplyClient {
             } }))
         } else protocol.body(provider.model, messages.map { (role, content) -> AiConfig.ChatMessage(role, content) }, null, null, null)
         val endpoint = protocol.endpoint(provider.url, provider.model)
-        val request = protocol.request(endpoint, provider.key)
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        return request(request, owner)
+        val adjusted = if (protocol == AiWireProtocol.CHAT) provider.options.chat(body) else body
+        val request = provider.options.configure(protocol.request(endpoint, provider.key), endpoint.isHttps)
+            .post(adjusted.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        return request(request, owner, provider.options.timeoutSeconds?.times(1000))
     }
 
     suspend fun request(

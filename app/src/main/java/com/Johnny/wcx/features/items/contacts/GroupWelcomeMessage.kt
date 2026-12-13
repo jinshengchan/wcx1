@@ -78,7 +78,7 @@ object GroupWelcomeMessage : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
     private const val SCOPE_ALL_GROUP = 0
     private const val SCOPE_WHITELIST = 1
 
-    /** 单次欢迎流程总超时（含延迟），防止协程挂死 */
+    /** 除用户设置的延迟外，保留有限的处理时间，避免 60–120 秒设置必然超时 */
     private const val SEND_TIMEOUT_MS = 60_000L
 
     private var template by WePrefs.prefOption(
@@ -125,7 +125,7 @@ object GroupWelcomeMessage : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
 
         val talker = values.getAsString("talker") ?: return
         val account = WeApi.selfWxId
-        if (!freshGroupMessage(values) || !groupAutomationAllowed(account, talker)) return
+        if (!freshGroupMessage(values) || !GroupManagementStore.activeFor(account, talker)) return
 
         val event = GroupSystemMsgParser.parse(values.getAsString("content")) ?: return
         if (event.kind != GroupSystemEventKind.JOIN) return
@@ -149,7 +149,7 @@ object GroupWelcomeMessage : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
 
         currentScope.launch {
             try {
-                withTimeoutOrNull(SEND_TIMEOUT_MS) {
+                withTimeoutOrNull(SEND_TIMEOUT_MS + delayMs) {
                     val groupName = runCatching { WeDatabaseApi.getDisplayName(talker) }
                         .getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -160,7 +160,8 @@ object GroupWelcomeMessage : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
                     if (delayMs > 0) delay(delayMs)
 
                     val ok = sendGate.withPermit {
-                        if (!isActive || !groupAutomationAllowed(account, talker) ||
+                        if (!isActive || !configuredEnabled || !GroupManagementStore.activeFor(account, talker) ||
+                            templateSnapshot != template || atNewMemberFlag != atNewMember ||
                             (scopeMode == SCOPE_WHITELIST && talker !in whitelist)
                         ) return@withPermit null
                         WeMessageApi.sendText(talker, text)
@@ -243,7 +244,7 @@ object GroupWelcomeMessage : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
                             trailingContent = { Switch(checked = atState, onCheckedChange = null) },
                             headlineContent = { Text("在欢迎语前 @ 新成员") },
                             supportingContent = {
-                                Text("以纯文本「@昵称」形式发出：微信真正的 @ 提醒需要注入 atuserlist，当前版本未实现")
+                                Text("仅显示「@昵称」，不会触发微信的提及通知，避免同名误提醒。")
                             }
                         )
                         ListItem(

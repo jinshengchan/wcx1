@@ -121,6 +121,13 @@ object HomeSidePanel : SwitchFeature() {
     /** 由「微信主页侧边栏」在方式二时调用，挂载 WeKit 负一屏面板。 */
     internal fun installPanel() {
         if (sidePanelMode != 2) return
+        // This helper owns its own subscriptions. Use its lifecycle, not the outer feature's
+        // listener collection, so disabling and re-enabling cannot accumulate callbacks.
+        enable()
+        check(isActive) { "侧边栏初始化失败" }
+    }
+
+    override fun onEnable() {
         // 8.0.76 等版本上钱包类可能不同：静默反射查找，失败仅跳过余额读取
         val wallet = resolveWalletSymbolsReflexively()
         if (wallet != null) {
@@ -227,7 +234,7 @@ object HomeSidePanel : SwitchFeature() {
     }
 
     private fun attachExistingPanel(activity: LauncherUI) {
-        if (sidePanelMode != 2 || !HomeSidePanelFeature.configuredEnabled) return
+        if (!isActive || sidePanelMode != 2 || !HomeSidePanelFeature.configuredEnabled) return
         if (sessions.values.any { it.get()?.ownsActivity(activity) == true }) return
         runCatching {
             val mainTabType = WeMainActivityBeautifyApi.methodDoOnCreate.method.declaringClass
@@ -306,7 +313,12 @@ object HomeSidePanel : SwitchFeature() {
         null
     }
 
-    internal fun uninstallPanel() {
+    internal fun uninstallPanel() = disable()
+
+    override fun onDisable() {
+        pendingEdgeToEdgeAttachListeners.forEach { (view, listener) -> view.removeOnAttachStateChangeListener(listener) }
+        pendingEdgeToEdgeAttachListeners.clear()
+        pendingHostCancel.remove()
         sessions.values.mapNotNull { it.get() }.forEach { it.detach() }
         sessions.clear()
         HomeSidePanelWalletBalanceSource.clear()
@@ -337,7 +349,9 @@ object HomeSidePanel : SwitchFeature() {
                 pendingEdgeToEdgeAttachListeners.remove(view)
                 view.removeOnAttachStateChangeListener(this)
                 view.post {
-                    applyLauncherEdgeToEdge(activity.window)
+                    if (isActive && view.isAttachedToWindow && !activity.isFinishing && !activity.isDestroyed) {
+                        applyLauncherEdgeToEdge(activity.window)
+                    }
                 }
             }
 

@@ -91,7 +91,6 @@ import com.composables.icons.materialsymbols.outlinedfilled.Wallet
 import dev.ujhhgtg.reflekt.firstMethod
 import dev.ujhhgtg.reflekt.reflekt
 import com.Johnny.wcx.activity.settings.SettingsActivity
-import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.ui.WeMainActivityBeautifyApi
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
@@ -109,7 +108,6 @@ import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.ui.utils.findViewWhich
 import com.tencent.mm.view.recyclerview.WxRecyclerView
-import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.utils.killHost
 import com.Johnny.wcx.utils.restartHost
 import kotlinx.coroutines.launch
@@ -335,14 +333,7 @@ object AddMainScreenFab : ClickableFeature() {
                     }
 
                     FabType.MARK_ALL_READ -> {
-                        {
-                            try {
-                                WeConversationApi.markAllAsRead()
-                                showToast("已将全部未读消息标为已读")
-                            } catch (e: Throwable) {
-                                WeLogger.e(TAG, "清空未读失败", e)
-                            }
-                        }
+                        { WeChatQuickActions.markAllReadAsync(activity) }
                     }
 
                     FabType.MODULE_SETTINGS -> {

@@ -69,10 +69,16 @@ import com.Johnny.wcx.activity.TransparentActivity
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToastSuspend
+import com.Johnny.wcx.utils.crash.CrashClue
 import com.Johnny.wcx.utils.crash.CrashLogsManager
+import com.Johnny.wcx.utils.readInlineLogOrNull
+import com.Johnny.wcx.utils.readLogWindow
+import com.Johnny.wcx.utils.logChunkOffsets
 import com.Johnny.wcx.utils.formatBytesSize
 import com.Johnny.wcx.utils.formatEpoch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,7 +97,6 @@ import java.nio.file.Path
 import kotlin.io.path.fileSize
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.name
-import kotlin.io.path.readText
 
 private const val LOGS_TAG = "SettingsActivity"
 
@@ -148,7 +153,7 @@ private val RUN_LOG_REGEX = Regex(
  * card; any other line (stack-trace continuation, multi-line message) folds into the previous card
  * so multi-line entries stay together. Leading orphan lines become metadata-less cards.
  */
-private fun parseRunLog(text: String): List<RunLogEntry> {
+private fun parseRunLog(text: String, checkActive: () -> Unit = {}): List<RunLogEntry> {
     val out = ArrayList<RunLogEntry>()
     // A file-ending newline terminates the last record, not an extra continuation line.
     // Strip just that one terminator, preserving actual blank lines inside messages.
@@ -157,32 +162,29 @@ private fun parseRunLog(text: String): List<RunLogEntry> {
         text.endsWith('\n') || text.endsWith('\r') -> text.dropLast(1)
         else -> text
     }
+    var pending: RunLogEntry? = null
+    val message = StringBuilder()
+    fun finishEntry() {
+        pending?.let { out.add(it.copy(message = message.toString())) }
+        message.clear()
+    }
+    var lineIndex = 0
     for (line in body.lineSequence()) {
-        if (line.isEmpty() && out.isEmpty()) continue
+        if (lineIndex++ % 256 == 0) checkActive()
+        if (line.isEmpty() && pending == null) continue
         val m = RUN_LOG_REGEX.matchEntire(line)
-        when {
-            m != null -> {
-                val (date, time, level, moduleTag, tag, msg) = m.destructured
-                out.add(
-                    RunLogEntry(
-                        time = time,
-                        level = level.firstOrNull(),
-                        tag = tag.trim().ifEmpty { null },
-                        message = msg,
-                        date = date,
-                        moduleTag = moduleTag,
-                    ),
-                )
-            }
-
-            out.isNotEmpty() -> {
-                val prev = out.removeAt(out.size - 1)
-                out.add(prev.copy(message = if (prev.message.isEmpty()) line else prev.message + "\n" + line))
-            }
-
-            else -> out.add(RunLogEntry(time = null, level = null, tag = null, message = line))
+        if (m != null) {
+            finishEntry()
+            val (date, time, level, moduleTag, tag, msg) = m.destructured
+            pending = RunLogEntry(time, level.firstOrNull(), tag.trim().ifEmpty { null }, "", date, moduleTag)
+            message.append(msg)
+        } else {
+            if (pending == null) pending = RunLogEntry(null, null, null, "")
+            if (message.isNotEmpty()) message.append('\n')
+            message.append(line)
         }
     }
+    finishEntry()
     return out
 }
 
@@ -247,6 +249,42 @@ private fun parseCrashLog(text: String): List<CrashSection> {
     return out
 }
 
+private data class LogRequest(val full: Boolean = false, val page: Long = 0L)
+
+private class ParsedLog(
+    val request: LogRequest,
+    val page: Long,
+    val pages: Long,
+    val partial: Boolean,
+    val groups: List<RunLogGroup> = emptyList(),
+    val sections: List<CrashSection> = emptyList(),
+    val clue: CrashClue? = null,
+) {
+    val paged: Boolean get() = request.full && pages > 1L
+}
+
+/** Only hold parsed rows, not a second raw copy of the loaded slice. */
+private fun readSelectedLog(
+    path: Path,
+    kind: LogKind,
+    request: LogRequest,
+    checkActive: () -> Unit = {},
+): ParsedLog {
+    val window = readLogWindow(path, kind == LogKind.RUN, request.full, request.page)
+    checkActive()
+    return when (kind) {
+        LogKind.RUN -> ParsedLog(
+            request, window.page, window.pages, window.partialPreview,
+            groups = groupRunLogsNewestFirst(parseRunLog(window.text, checkActive)),
+        )
+        else -> ParsedLog(
+            request, window.page, window.pages, window.partialPreview,
+            sections = parseCrashLog(window.text),
+            clue = if (window.page == 0L && kind == LogKind.CRASH) CrashClue.read(window.text) else null,
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  File operations: share (FileProvider) + save (SAF)
 // ---------------------------------------------------------------------------
@@ -254,9 +292,9 @@ private fun parseCrashLog(text: String): List<CrashSection> {
 /**
  * Shares a log file as a text/plain attachment. Uses WeChat's built-in FileProvider authority
  * (`<host>.external.fileprovider`, whose paths cover external + root storage) since this activity
- * runs inside the host process. Falls back to sharing the file's text inline if the provider throws.
+ * runs inside the host process. Only small files can safely fall back to complete inline text.
  */
-private fun shareLogFile(context: Context, file: Path) {
+private suspend fun shareLogFile(context: Context, file: Path) {
     val f = file.toFile()
     val authority = "${HostInfo.packageName}.external.fileprovider"
     val sendIntent = runCatching {
@@ -268,17 +306,25 @@ private fun shareLogFile(context: Context, file: Path) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }.getOrElse {
-        WeLogger.w(LOGS_TAG, "FileProvider share failed, falling back to inline text", it)
+        WeLogger.w(LOGS_TAG, "FileProvider share failed", it)
+        val text = withContext(Dispatchers.IO) { runCatching { readInlineLogOrNull(file) }.getOrNull() }
+        if (text == null) {
+            showToastSuspend("无法直接分享此文件，请先保存完整日志再分享")
+            return
+        }
         Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, f.name)
-            putExtra(Intent.EXTRA_TEXT, runCatching { file.readText() }.getOrDefault(""))
+            putExtra(Intent.EXTRA_TEXT, text)
         }
     }
     val chooser = Intent.createChooser(sendIntent, "分享日志")
         .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
     runCatching { context.startActivity(chooser) }
-        .onFailure { WeLogger.e(LOGS_TAG, "failed to launch share chooser", it) }
+        .onFailure {
+            WeLogger.e(LOGS_TAG, "failed to launch share chooser", it)
+            showToastSuspend("未能打开分享菜单，请尝试保存文件")
+        }
 }
 
 /**
@@ -334,6 +380,7 @@ fun LogsPager(visible: Boolean = true) {
     val nativeListState = rememberLazyListState()
     val listStates = listOf(runListState, crashListState, nativeListState)
     val listState = listStates[kind.ordinal]
+    val topJumpRequests = remember { LogKind.entries.map { mutableIntStateOf(0) } }
     val bottomJumpRequests = remember { LogKind.entries.map { mutableIntStateOf(0) } }
 
     // Bumping this key forces the visible tab to re-list its files and re-read the selection.
@@ -370,7 +417,7 @@ fun LogsPager(visible: Boolean = true) {
             ?: scope.launch { showToastSuspend("暂无可保存的日志") }
     }
     val share: () -> Unit = {
-        currentFile?.let { shareLogFile(context, it) }
+        currentFile?.let { scope.launch { shareLogFile(context, it) } }
             ?: scope.launch { showToastSuspend("暂无可分享的日志") }
     }
     Column(Modifier.fillMaxSize().background(Dashboard.canvas)) {
@@ -386,7 +433,7 @@ fun LogsPager(visible: Boolean = true) {
                         DropdownItem(
                             text = "转到顶部",
                             icon = { m -> Icon(MaterialSymbols.Outlined.Vertical_align_top, null, m) },
-                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                            onClick = { topJumpRequests[kind.ordinal].intValue++ },
                         ),
                         DropdownItem(
                             text = "转到底部",
@@ -447,6 +494,7 @@ fun LogsPager(visible: Boolean = true) {
                 kind = k,
                 visible = visible && k == kind,
                 listState = listStates[k.ordinal],
+                topJumpRequest = topJumpRequests[k.ordinal].intValue,
                 bottomJumpRequest = bottomJumpRequests[k.ordinal].intValue,
                 refreshKey = refreshKey,
                 isRefreshing = isRefreshing,
@@ -454,7 +502,7 @@ fun LogsPager(visible: Boolean = true) {
                 onRefreshRequested = { refreshKey++ },
                 onCurrentFileChange = { if (k == kind) currentFile = it },
                 onSave = { saveLogFile(context, it) },
-                onShare = { shareLogFile(context, it) },
+                onShare = { scope.launch { shareLogFile(context, it) } },
             )
         }
     }
@@ -465,6 +513,7 @@ private fun LogTabContent(
     kind: LogKind,
     visible: Boolean,
     listState: LazyListState,
+    topJumpRequest: Int,
     bottomJumpRequest: Int,
     refreshKey: Int,
     isRefreshing: Boolean,
@@ -477,73 +526,48 @@ private fun LogTabContent(
     // Files available for this tab, newest first.
     var files by remember(kind) { mutableStateOf<List<Path>>(emptyList()) }
     var selectedIndex by rememberSaveable(kind) { mutableIntStateOf(0) }
-    // Parsed content of the selected file (type depends on kind).
-    var runGroups by remember(kind) { mutableStateOf<List<RunLogGroup>>(emptyList()) }
-    var crashSections by remember(kind) { mutableStateOf<List<CrashSection>>(emptyList()) }
-    var loading by remember(kind) { mutableStateOf(true) }
-    var loadedFile by remember(kind) { mutableStateOf<Path?>(null) }
-    var readFailure by remember(kind) { mutableStateOf<String?>(null) }
+    // A failed file listing and an empty directory are different states.
+    var listFailed by remember(kind) { mutableStateOf(false) }
     // Whether the file listing has completed at least once; keeps the spinner up on first open
     // until we actually know whether there are files (the selected file is null until then).
     var listed by remember(kind) { mutableStateOf(false) }
 
     // (Re)list files whenever the tab is shown or a refresh is requested.
     LaunchedEffect(kind, refreshKey) {
-        val result = withContext(Dispatchers.IO) { runCatching { logFiles(kind) }.getOrDefault(emptyList()) }
-        files = result
-        if (selectedIndex >= result.size) selectedIndex = 0
+        val result = withContext(Dispatchers.IO) { runCatching { logFiles(kind) } }
+        listFailed = result.isFailure
+        files = result.getOrDefault(emptyList())
+        if (selectedIndex >= files.size) selectedIndex = 0
         listed = true
     }
 
     val selectedFile = files.getOrNull(selectedIndex)
-    var showFull by rememberSaveable(kind) { mutableStateOf(false) }
+    var request by remember(selectedFile) { mutableStateOf(LogRequest()) }
+    val showFull = request.full
     var handledJump by remember(kind) { mutableIntStateOf(bottomJumpRequest) }
-    LaunchedEffect(selectedFile) {
-        showFull = false
-        onCurrentFileChange(selectedFile)
-    }
+    var handledTop by remember(kind) { mutableIntStateOf(topJumpRequest) }
+    var result by remember(selectedFile, request, refreshKey) { mutableStateOf<Result<ParsedLog>?>(null) }
+    LaunchedEffect(selectedFile) { onCurrentFileChange(selectedFile) }
 
-    // Read + parse the selected file off the main thread. refreshKey re-reads the same file;
-    // `listed` gates the empty case so the spinner doesn't flash off before listing finishes.
-    LaunchedEffect(selectedFile, refreshKey, listed) {
-        loading = true
-        readFailure = null
-        if (selectedFile == null) {
-            loadedFile = null
-            runGroups = emptyList(); crashSections = emptyList()
-            // Only settle to "not loading" once listing is done and there is genuinely no file.
-            if (listed) {
-                loading = false
-                onRefreshingChange(false)
+    // A new selection/request owns its own result. Cancellation never publishes stale data,
+    // and the small overview doesn't pay the cost of loading or parsing the complete file.
+    LaunchedEffect(selectedFile, request, refreshKey, listed) {
+        if (!listed) return@LaunchedEffect
+        if (selectedFile != null) {
+            val pageRequest = request
+            result = withContext(Dispatchers.IO) {
+                runCatching { readSelectedLog(selectedFile, kind, pageRequest) { ensureActive() } }
+                    .onFailure { if (it is CancellationException) throw it }
             }
-            return@LaunchedEffect
         }
-        val read = withContext(Dispatchers.IO) { runCatching { selectedFile.readText() } }
-        if (read.isFailure) {
-            val detail = read.exceptionOrNull()?.localizedMessage
-            readFailure = if (detail.isNullOrBlank()) "读取日志失败" else "读取日志失败：$detail"
-            runGroups = emptyList()
-            crashSections = emptyList()
-            loadedFile = selectedFile
-            loading = false
-            onRefreshingChange(false)
-            return@LaunchedEffect
-        }
-        val text = read.getOrThrow()
-        when (kind) {
-            LogKind.RUN -> runGroups = withContext(Dispatchers.Default) {
-                groupRunLogsNewestFirst(parseRunLog(text))
-            }
-            LogKind.CRASH, LogKind.NATIVE -> crashSections = withContext(Dispatchers.Default) { parseCrashLog(text) }
-        }
-        loadedFile = selectedFile
-        loading = false
         onRefreshingChange(false)
     }
-
-    val fileLoading = loading || (selectedFile != null && selectedFile != loadedFile)
+    val loaded = result?.getOrNull()
+    val fileLoading = !listed || (selectedFile != null && result == null)
+    val readFailure = result?.isFailure == true
+    val runGroups = loaded?.groups.orEmpty()
+    val crashSections = loaded?.sections.orEmpty()
     val rowCount = when {
-        selectedFile == null || selectedFile != loadedFile -> 0
         kind == LogKind.RUN -> runGroups.size
         else -> crashSections.size
     }
@@ -559,20 +583,31 @@ private fun LogTabContent(
     val pullState = rememberPullToRefreshState()
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
-    fun setFullMode(full: Boolean) {
+    fun openPage(next: LogRequest) {
         handledJump = bottomJumpRequest
-        showFull = full
+        handledTop = topJumpRequest
+        request = next
         scope.launch { listState.scrollToItem(0) }
     }
+    fun setFullMode(full: Boolean) = openPage(LogRequest(full))
 
-    // “转到底部” operates on the whole chosen file, not just the short overview.
-    LaunchedEffect(visible, bottomJumpRequest, handledJump, fileLoading, selectedFile, rowCount) {
+    // Menu actions address the entire file, not only the currently visible page.
+    LaunchedEffect(visible, topJumpRequest, handledTop) {
+        if (!visible || topJumpRequest == handledTop) return@LaunchedEffect
+        openPage(LogRequest(showFull))
+    }
+    LaunchedEffect(visible, bottomJumpRequest, handledJump, fileLoading, selectedFile, loaded) {
         if (!visible || bottomJumpRequest == handledJump || fileLoading) return@LaunchedEffect
-        if (selectedFile != null && rowCount > 0) {
-            showFull = true
-            val last = rowCount + 1 // picker and summary occupy the first two slots
-            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > last }
-            listState.scrollToItem(last)
+        if (selectedFile != null && loaded != null) {
+            if (!showFull || loaded.page != loaded.pages - 1L) {
+                request = LogRequest(full = true, page = Long.MAX_VALUE)
+                return@LaunchedEffect
+            }
+            if (rowCount > 0) {
+                val last = rowCount + 1 // picker and summary occupy the first two slots
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > last }
+                listState.scrollToItem(last)
+            }
         }
         handledJump = bottomJumpRequest
     }
@@ -606,7 +641,7 @@ private fun LogTabContent(
                         }
                     }
                     item(key = "summary") {
-                        if (selectedFile != null && rowCount > 0) {
+                        if (selectedFile != null && loaded != null && (rowCount > 0 || loaded.paged || loaded.partial)) {
                             val unit = if (kind == LogKind.RUN) "组" else "段"
                             Row(
                                 Modifier.fillMaxWidth().padding(start = 3.dp, end = 3.dp, top = 5.dp, bottom = 10.dp),
@@ -615,30 +650,41 @@ private fun LogTabContent(
                             ) {
                                 DashboardText(
                                     when {
+                                        loaded.paged -> "完整日志 · 分页查看"
                                         showFull -> "完整日志"
                                         runOverview && visibleRows == 0 -> "警告与错误"
                                         runOverview -> "最近 ${visibleRows} 组警告与错误"
-                                        else -> "最近 ${visibleRows} ${unit}"
+                                        else -> "报告前 ${visibleRows} ${unit}"
                                     },
                                     Modifier.weight(1f), color = Dashboard.muted,
                                     fontSize = 12.sp, lineHeight = 18.sp,
                                 )
                                 DashboardText(
-                                    if (runOverview) "共 ${alertCount} 条" else
-                                        "共 ${total} ${if (kind == LogKind.RUN) "条" else "段"}",
+                                    when {
+                                        loaded.partial && runOverview -> "最近 128 KB 内 ${alertCount} 条"
+                                        loaded.partial -> "报告开头 30 KB"
+                                        loaded.paged -> "本页 ${total} ${if (kind == LogKind.RUN) "条" else "段"}"
+                                        runOverview -> "共 ${alertCount} 条"
+                                        else -> "共 ${total} ${if (kind == LogKind.RUN) "条" else "段"}"
+                                    },
                                     color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp,
                                 )
                             }
+                            if (loaded.paged) LogPageButtons(loaded) { openPage(LogRequest(true, it)) }
                         }
                     }
                     if (files.isEmpty()) {
-                        if (listed) item(key = "empty-files") { LogsEmpty("暂无${LOG_TABS[kind.ordinal].first}") }
-                    } else if (!fileLoading && readFailure != null) {
-                        item(key = "read-error") { LogsEmpty(readFailure.orEmpty()) }
+                        if (listed) item(key = "empty-files") {
+                            LogsEmpty(if (listFailed) "无法读取日志列表，请刷新重试" else "暂无${LOG_TABS[kind.ordinal].first}")
+                        }
+                    } else if (!fileLoading && readFailure) {
+                        item(key = "read-error") { LogsEmpty("无法读取此日志，请刷新后重新选择文件") }
                     } else when (kind) {
                         LogKind.RUN -> {
                             if (!fileLoading && visibleRows == 0) {
                                 val message = when {
+                                    loaded?.partial == true -> "最近片段未发现警告或错误，可查看完整日志"
+                                    loaded?.paged == true -> "本页没有可显示的记录"
                                     rowCount == 0 -> "此日志文件为空"
                                     !hasKnownRunLevel -> "无法识别日志级别，请查看完整日志"
                                     else -> "未发现警告或错误"
@@ -664,13 +710,22 @@ private fun LogTabContent(
                         }
                         LogKind.CRASH, LogKind.NATIVE -> {
                             if (rowCount == 0 && !fileLoading) {
-                                item(key = "empty-crash") { LogsEmpty("此日志文件为空") }
+                                item(key = "empty-crash") {
+                                    LogsEmpty(if (loaded?.partial == true || loaded?.paged == true) "本段没有可显示的内容" else "此日志文件为空")
+                                }
                             }
                             items(visibleRows, key = { "crash-${selectedFile?.name}-$showFull-$it" }) { i ->
                                 val section = crashSections[i]
-                                LogRow(i, visibleRows, "崩溃", Tile.Red, section.title, null, section.body)
+                                val clue = if (i == 0) loaded?.clue else null
+                                LogRow(
+                                    i, visibleRows, "崩溃", Tile.Red, section.title, null, section.body,
+                                    preview = clue?.let { "初步线索：${it.title}" },
+                                )
                             }
                         }
+                    }
+                    if (loaded?.paged == true && rowCount > 3) {
+                        item(key = "pages-end") { LogPageButtons(loaded) { openPage(LogRequest(true, it)) } }
                     }
                 }
             }
@@ -678,7 +733,7 @@ private fun LogTabContent(
         if (selectedFile != null) {
             LogFooter(
                 showFull = showFull,
-                canToggle = rowCount > 0,
+                canToggle = showFull || rowCount > 0 || loaded?.partial == true,
                 onToggle = { setFullMode(!showFull) },
                 onSave = { onSave(selectedFile) },
                 onShare = { onShare(selectedFile) },
@@ -694,6 +749,20 @@ private fun logOverviewRows(viewportDp: Float, fontScale: Float, entries: Int): 
     val reserved = 14f + 82f * scale
     val row = 70f + 42f * (scale - 1f)
     return ((viewportDp - reserved) / row).toInt().coerceIn(1, minOf(4, entries))
+}
+
+@Composable
+private fun LogPageButtons(log: ParsedLog, go: (Long) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (log.page > 0) FileButton("上一页", WcxIcons.ChevronLeft, Modifier.weight(1f)) { go(log.page - 1L) }
+        else Spacer(Modifier.weight(1f))
+        DashboardText(
+            "${log.page + 1} / ${log.pages}", Modifier.padding(horizontal = 12.dp),
+            color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp,
+        )
+        if (log.page + 1 < log.pages) FileButton("下一页", WcxIcons.ChevronRight, Modifier.weight(1f)) { go(log.page + 1L) }
+        else Spacer(Modifier.weight(1f))
+    }
 }
 
 @Composable
@@ -810,6 +879,7 @@ private fun LogRow(
     time: String?,
     message: String,
     repeatTimes: List<String> = emptyList(),
+    preview: String? = null,
 ) {
     var expanded by remember(message, tag, time, repeatTimes.size) { mutableStateOf(false) }
     val top = if (index == 0) 20.dp else 0.dp
@@ -866,10 +936,7 @@ private fun LogRow(
                     Spacer(Modifier.height(2.dp))
                 }
                 if (expanded) {
-                    SelectionContainer {
-                        DashboardText(message, fontFamily = FontFamily.Monospace, color = Dashboard.ink,
-                            fontSize = 13.sp, lineHeight = 20.sp)
-                    }
+                    LogBody(message)
                     if (repeatTimes.isNotEmpty()) {
                         DashboardText(
                             "出现时间（最新在前）", Modifier.padding(top = 8.dp, bottom = 4.dp),
@@ -890,7 +957,7 @@ private fun LogRow(
                         }
                     }
                 } else {
-                    DashboardText(message.take(256), color = Dashboard.ink, fontSize = 13.sp, lineHeight = 20.sp,
+                    DashboardText(preview ?: message.take(256), color = Dashboard.ink, fontSize = 13.sp, lineHeight = 20.sp,
                         letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -899,6 +966,28 @@ private fun LogRow(
                 DashboardIcon(WcxIcons.ChevronRight, if (expanded) "折叠" else "展开",
                     Modifier.size(14.dp).rotate(if (expanded) 90f else 0f), tint = Dashboard.muted)
             }
+        }
+    }
+}
+
+@Composable
+private fun LogBody(message: String) {
+    @Composable
+    fun Paragraph(text: String) {
+        SelectionContainer {
+            DashboardText(text, fontFamily = FontFamily.Monospace, color = Dashboard.ink,
+                fontSize = 13.sp, lineHeight = 20.sp)
+        }
+    }
+    if (message.length <= 2048) {
+        Paragraph(message)
+        return
+    }
+    val offsets = remember(message) { logChunkOffsets(message) }
+    DashboardText("长内容，滑动查看", color = Dashboard.muted, fontSize = 11.sp, lineHeight = 17.sp)
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+        items(offsets.lastIndex) { i ->
+            Paragraph(message.substring(offsets[i], offsets[i + 1]))
         }
     }
 }

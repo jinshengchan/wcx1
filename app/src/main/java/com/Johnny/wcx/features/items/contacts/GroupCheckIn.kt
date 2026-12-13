@@ -23,7 +23,7 @@ internal object GroupCheckIn {
 
     @Synchronized
     fun record(account: String, group: String, member: String, eventId: Long, message: String) {
-        if (!GroupChatManage.permitted(account, group)) return
+        if (!GroupChatManage.mayProcess(account, group)) return
         val rules = GroupManagementStore.effective(account, group)
         if (!matches(rules, message)) return
         val month = month()
@@ -42,7 +42,7 @@ internal object GroupCheckIn {
         if (rules.checkInReply.isBlank()) return
         val name = WeDatabaseApi.getGroupMemberDisplayName(group, member).ifBlank { member }
         val reply = rules.checkInReply.replace("%count%", count.toString()).replace("%name%", name)
-        if (GroupChatManage.permitted(account, group) && GroupManagementStore.effective(account, group) == rules) {
+        if (GroupChatManage.mayProcess(account, group) && GroupManagementStore.effective(account, group) == rules) {
             WeMessageApi.sendText(group, reply)
         }
     }

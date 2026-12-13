@@ -7,6 +7,7 @@ import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.android.showToast
+import com.Johnny.wcx.utils.crash.CrashClue
 import com.Johnny.wcx.utils.crash.CrashLogsManager
 import com.Johnny.wcx.utils.crash.JavaCrashHandler
 
@@ -60,6 +61,10 @@ object CrashInterceptor : SwitchFeature() {
     private fun extractCrashSummary(crashInfo: String): String {
         val lines = crashInfo.lines()
         val summary = StringBuilder()
+        CrashClue.read(crashInfo)?.let { clue ->
+            summary.append("初步线索：").append(clue.title).append('\n')
+            summary.append(clue.advice).append("\n\n")
+        }
         var foundException = false
         var exceptionLineCount = 0
 

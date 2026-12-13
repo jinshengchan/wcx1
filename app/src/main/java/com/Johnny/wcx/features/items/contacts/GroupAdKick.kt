@@ -1,11 +1,9 @@
 package com.Johnny.wcx.features.items.contacts
 
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
-import com.Johnny.wcx.features.api.core.WeGroupApi
 import com.Johnny.wcx.features.api.core.WeMessageApi
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.utils.collections.LruCache
-import kotlinx.coroutines.delay
 
 internal object GroupAdKick {
     private val phone = Regex("(?<!\\d)1[3-9]\\d{9}(?!\\d)")
@@ -39,7 +37,7 @@ internal object GroupAdKick {
         body: String,
         rules: GroupManagementRules,
     ): String? {
-        if (!rules.adEnabled || groupRuleWords(rules.allowWords).any { body.contains(it, ignoreCase = true) }) return null
+        if (!rules.adEnabled || sender in rules.exemptMembers || groupRuleWords(rules.allowWords).any { body.contains(it, ignoreCase = true) }) return null
         val groupKey = "$account|$group"
         val memberKey = "$groupKey|$sender"
         val now = System.currentTimeMillis()
@@ -47,7 +45,8 @@ internal object GroupAdKick {
             "广告黑名单"
         } else {
             detect(type, body, rules)?.title ?: if (GroupAdType.FLOOD in rules.adTypes &&
-                hitsLimit(flood, memberKey, now, 10_000L, 6, resetOnHit = true)
+                hitsLimit(flood, memberKey, now, rules.burstSeconds.coerceIn(1, 600) * 1000L,
+                    rules.burstCount.coerceIn(2, 50), resetOnHit = true)
             ) GroupAdType.FLOOD.title else null
         } ?: return null
         if (!hitsLimit(quotas, groupKey, now, 60_000L, 5)) return matched
@@ -76,7 +75,7 @@ internal object GroupAdKick {
                 GroupAdType.PHONE -> phone.containsMatchIn(body)
                 GroupAdType.WECHAT_ID -> wxId.containsMatchIn(body)
                 GroupAdType.KEYWORD -> groupRuleWords(rules.adWords).any { body.contains(it, ignoreCase = true) }
-                GroupAdType.LONG_MESSAGE -> body.length > 800
+                GroupAdType.LONG_MESSAGE -> body.length > rules.longMessageLimit.coerceIn(1, 20_000)
                 else -> false
             }
         }
@@ -100,21 +99,25 @@ internal object GroupAdKick {
     }
 
     suspend fun handle(account: String, group: String, sender: String, kind: String, rules: GroupManagementRules) {
-        fun allowed() = GroupChatManage.permitted(account, group) && GroupManagementStore.effective(account, group) == rules
-        if (!allowed() || sender == account) return
+        fun allowed() = GroupChatManage.mayProcess(account, group) && GroupManagementStore.effective(account, group) == rules
+        if (!allowed() || sender == account || sender in rules.exemptMembers) return
         val key = "$account|$group|$sender"
         if (!synchronized(this) { pending.add(key) }) return
         try {
             val block = rules.adAction == GroupAdAction.BLOCK || rules.adAction == GroupAdAction.WARN_THEN_BLOCK
             val remove = rules.adAction == GroupAdAction.REMOVE || rules.adAction == GroupAdAction.WARN_THEN_REMOVE
-            val count = bumpWarning(key)
+            val count = bumpWarning(key, rules.warningResetHours)
             val limit = rules.warnings.coerceIn(1, 20)
             val waitForWarnings = rules.adAction == GroupAdAction.WARN_THEN_BLOCK || rules.adAction == GroupAdAction.WARN_THEN_REMOVE
             val name = WeDatabaseApi.getGroupMemberDisplayName(group, sender).ifBlank { sender }
             if (!allowed()) return
             if (rules.adAction == GroupAdAction.WARN || (waitForWarnings && count < limit)) {
                 val progress = if (waitForWarnings) "（$count/$limit）" else ""
-                WeMessageApi.sendText(group, "$name，请遵守群规：$kind$progress")
+                val warning = rules.warningTemplate.replace("%progress%", progress).replace("%kind%", kind)
+                    .replace("%count%", count.toString()).replace("%limit%", limit.toString()).replace("%name%", name)
+                val sent = warning.isNotBlank() && allowed() && WeMessageApi.sendText(group, warning)
+                GroupManagementHistory.append(account, group, sender, "$kind · 提醒",
+                    if (sent) "已提交提醒$progress" else "未提交提醒")
                 return
             }
 
@@ -123,43 +126,24 @@ internal object GroupAdKick {
                     addMember(blockKey(account, group), sender)
                     true to "已在本机屏蔽后续消息"
                 }
-                remove -> removeMember(account, group, sender, ::allowed)
+                remove -> {
+                    val result = GroupManagementActions.remove(account, group, sender, ::allowed) {
+                        KeywordKickMember.mayRemoveOrdinaryMember(group, account, sender)
+                    }
+                    (result == GroupRemovalResult.ABSENT) to result.description
+                }
                 else -> return
             }
+            GroupManagementHistory.append(account, group, sender, "$kind · ${rules.adAction.title}", outcome.second)
             if (!allowed()) return
             if (outcome.first) {
                 if (rules.rememberOffenders) addMember(offenderKey(account, group), sender)
                 synchronized(this) { warnings.remove(key) }
             }
-            WeMessageApi.sendText(group, "$name：$kind，${outcome.second}")
+            if (outcome.first && allowed()) WeMessageApi.sendText(group, "$name：$kind，${outcome.second}")
         } finally {
             synchronized(this) { pending.remove(key) }
         }
-    }
-
-    private suspend fun removeMember(
-        account: String,
-        group: String,
-        sender: String,
-        allowed: () -> Boolean,
-    ): Pair<Boolean, String> {
-        if (!KeywordKickMember.mayRemoveOrdinaryMember(group, account, sender)) return false to "无法确认移出权限"
-        if (!allowed() || sender !in memberIds(group) || !WeGroupApi.submitMemberRemoval(group, listOf(sender))) {
-            return false to "移出请求未提交"
-        }
-        repeat(6) {
-            delay(1_000L)
-            if (!allowed()) return false to "停止核对移出结果"
-            val members = memberIds(group)
-            if (members.isNotEmpty() && sender !in members) return true to "已移出群聊"
-        }
-        return false to "移出结果待确认"
-    }
-
-    private fun memberIds(group: String): List<String> = WeDatabaseApi.rawQuery(
-        "SELECT memberlist FROM chatroom WHERE chatroomname = ?", arrayOf(group),
-    ).use { cursor ->
-        if (!cursor.moveToFirst()) emptyList() else cursor.getString(0).orEmpty().split(';').filter(String::isNotBlank)
     }
 
     @Synchronized
@@ -168,10 +152,10 @@ internal object GroupAdKick {
     }
 
     @Synchronized
-    private fun bumpWarning(key: String): Int {
+    private fun bumpWarning(key: String, resetHours: Int): Int {
         val now = System.currentTimeMillis()
         val previous = warnings[key]
-        val count = if (previous != null && now - previous.first < 72 * 3_600_000L) previous.second + 1 else 1
+        val count = if (previous != null && now - previous.first in 0 until (resetHours.coerceIn(1, 720) * 3_600_000L)) previous.second + 1 else 1
         warnings[key] = now to count
         return count
     }

@@ -17,9 +17,18 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,46 +50,85 @@ import kotlinx.coroutines.withContext
 internal fun AiShareImageButton(context: Context, account: String, title: String, text: String,
     subtitle: String = "", canShare: () -> Boolean = { true }) {
     val scope = rememberCoroutineScope()
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(account, title, text, subtitle) { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
+    var style by remember { mutableStateOf(AiShareImage.Style.CLASSIC) }
     fun authorized() = AiConfig.isMasterEnabled && AiConfig.account() == account && canShare()
-    Box {
-        TextButton(enabled = text.isNotBlank() && !writing, onClick = {
-            if (authorized()) expanded = true
-        }) { Text(if (writing) "正在生成长图…" else "保存并分享长图") }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            AiShareImage.Style.entries.forEach { style ->
-                DropdownMenuItem(text = { Text(style.label) }, onClick = {
-                    expanded = false
-                    if (authorized()) {
-                        writing = true
-                        scope.launch {
-                            try {
-                                val uri = withContext(Dispatchers.IO) {
-                                    AiShareImage.save(context, title, subtitle, text, style, ::authorized)
-                                }
-                                if (authorized()) {
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/png"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        clipData = ClipData.newRawUri("AI 长图", uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, "分享 AI 长图")
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                showToast(context, "无法保存或打开长图分享")
-                            } finally {
-                                writing = false
-                            }
-                        }
+    TextButton(enabled = text.isNotBlank() && !writing, onClick = {
+        if (authorized()) expanded = true
+    }) { Text(if (writing) "正在保存…" else "预览与分享长图") }
+    if (!expanded) return
+    key(account, title, text, subtitle, style) {
+        var preview by remember { mutableStateOf<Bitmap?>(null) }
+        var failed by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            try {
+                if (!authorized()) { expanded = false; return@LaunchedEffect }
+                val rendered = withContext(Dispatchers.Default) {
+                    AiShareImage.render(title, subtitle, text, style, preview = true)
+                }
+                if (authorized()) preview = rendered else expanded = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { failed = true }
+        }
+
+        fun save(share: Boolean) {
+            if (!authorized() || writing || preview == null) return
+            val selectedStyle = style
+            writing = true
+            scope.launch {
+                try {
+                    val uri = withContext(Dispatchers.IO) {
+                        AiShareImage.save(context, title, subtitle, text, selectedStyle, ::authorized)
                     }
-                })
+                    expanded = false
+                    if (authorized() && share) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("AI 长图", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "分享 AI 长图")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } else if (authorized()) showToast(context, "已保存至相册 WCX")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    showToast(context, "无法保存或打开长图分享")
+                } finally {
+                    writing = false
+                }
             }
         }
+        AlertDialog(
+            onDismissRequest = { if (!writing) expanded = false },
+            title = { Text("长图预览") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AiShareImage.Style.entries.forEach { item ->
+                            FilterChip(selected = style == item, enabled = !writing,
+                                onClick = { style = item }, label = { Text(item.label) })
+                        }
+                    }
+                    AiHint("预览不写入相册。分享前请核对内容，在系统面板选择接收人。")
+                    val bitmap = preview
+                    if (bitmap == null) AiHint(if (failed) "预览失败，请换一个样式" else "正在生成预览…")
+                    else Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState())) {
+                        Image(bitmap.asImageBitmap(), contentDescription = style.label + "预览",
+                            modifier = Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height))
+                    }
+                }
+            },
+            dismissButton = { TextButton(enabled = !writing, onClick = { expanded = false }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !writing && preview != null, onClick = { save(false) }) { Text("保存") }
+                TextButton(enabled = !writing && preview != null, onClick = { save(true) }) { Text("保存并分享") }
+            },
+        )
     }
 }
 
@@ -132,7 +180,7 @@ private object AiShareImage {
         }
     }
 
-    private fun render(title: String, subtitle: String, text: String, style: Style): Bitmap {
+    fun render(title: String, subtitle: String, text: String, style: Style, preview: Boolean = false): Bitmap {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         paint.color = style.body
         paint.textSize = 38f
@@ -145,8 +193,11 @@ private object AiShareImage {
             .setMaxLines(maxBody / 64)
             .build()
         val height = (contentTop + layout.height + MARGIN + FOOTER).coerceIn(980, MAX_HEIGHT)
-        val bitmap = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888)
+        // Reuse the exact same layout, but do not allocate a full-resolution bitmap on each style tap.
+        val divisor = if (preview) 2 else 1
+        val bitmap = Bitmap.createBitmap(WIDTH / divisor, (height + divisor - 1) / divisor, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        if (preview) canvas.scale(.5f, .5f)
         canvas.drawColor(style.background)
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = style.card }
         canvas.drawRoundRect(MARGIN.toFloat(), MARGIN.toFloat(), (WIDTH - MARGIN).toFloat(),

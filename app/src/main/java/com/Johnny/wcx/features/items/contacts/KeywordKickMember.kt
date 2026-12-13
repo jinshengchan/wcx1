@@ -23,7 +23,6 @@ import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.WeDatabaseListenerApi
-import com.Johnny.wcx.features.api.core.WeGroupApi
 import com.Johnny.wcx.features.api.core.WeMessageApi
 import com.Johnny.wcx.features.api.core.models.IWeContact
 import com.Johnny.wcx.features.core.ClickableFeature
@@ -51,7 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * 关键词踢人。
  *
- * 监听群文本消息 → 命中关键词 → 撤回（可选）→ 调微信 `delchatroommember` 踢人 → 群内提示（可选）。
+ * 监听群文本消息 → 命中关键词 → 复核角色及名单 → 申请移出 → 回查成员状态 → 可选提示。
  *
  * ## 安全护栏（缺一不可）
  * 1. **只对白名单群生效**：白名单为空时功能等于关闭，避免「装完就乱踢」；
@@ -71,7 +70,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Feature(
     name = "关键词踢人",
     categories = ["联系人与群组"],
-    description = "群内消息命中关键词时自动撤回并踢出该成员, 仅对白名单群且仅群主/管理员生效"
+    description = "仅在白名单群内按关键词请求移出成员，核对结果后再提示，不撤回他人消息"
 )
 object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertListener, IResolveDex {
 
@@ -91,14 +90,17 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
 
     private var keywordsRaw by WePrefs.prefOption("group_kick_keywords", "")
     private var whitelistGroups by WePrefs.prefOption("group_kick_groups", emptySet<String>())
-    private var recallMessage by WePrefs.prefOption("group_kick_recall", false)
     private var notifyOnKick by WePrefs.prefOption("group_kick_notify", false)
     private var skipAdminSender by WePrefs.prefOption("group_kick_skip_admin", true)
     private var rateLimitPerMinute by WePrefs.prefOption("group_kick_rate_limit", 5)
     private var noticeTemplate by WePrefs.prefOption(
         "group_kick_notice_tpl",
-        "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已提交移出请求"
+        "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已核实不在群内"
     )
+
+    private fun currentNoticeTemplate() = if (
+        noticeTemplate == "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已提交移出请求"
+    ) "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已核实不在群内" else noticeTemplate
 
     /**
      * 群成员数据查询：`com.tencent.mm.storage.a3.r0(String) → vo.b`（8.0.80）。
@@ -157,30 +159,22 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
 
         val talker = values.getAsString("talker") ?: return
         val account = WeApi.selfWxId
-        if (!freshGroupMessage(values) || !groupAutomationAllowed(account, talker)) return
+        if (!freshGroupMessage(values) || !GroupManagementStore.activeFor(account, talker)) return
 
         // 护栏 1：只对白名单群生效（空白名单 = 功能关闭）
         val whitelistSnapshot = whitelistGroups
         if (whitelistSnapshot.isEmpty() || talker !in whitelistSnapshot) return
 
-        val isSend = values.getAsInteger("isSend") ?: 0
+        val isSend = values.getAsInteger("isSend") ?: return
         if (isSend != 0) return
 
         val content = values.getAsString("content") ?: return
         val keywords = parseKeywords(groupWords(account, talker) ?: keywordsRaw)
         if (keywords.isEmpty()) return
 
-        val separator = content.indexOf(":\n")
-        if (separator !in 1..64) return
-        val body = content.substring(separator + 2)
+        val (senderWxId, body) = groupSender(content) ?: return
+        if (senderWxId.length > 64 || senderWxId == account) return
         val hitKeyword = keywords.firstOrNull { body.contains(it, ignoreCase = true) } ?: return
-
-        // 群消息正文形如 "wxid_xxx:\n正文"
-        val senderWxId = content.substring(0, separator).trim()
-        if (senderWxId.isEmpty() || senderWxId.length > 64 || senderWxId.any { it == '\n' || it == ' ' }) {
-            WeLogger.d(TAG, "skip: cannot resolve sender from content")
-            return
-        }
 
         val msgSvrId = values.getAsLong("msgSvrId")?.takeIf { it > 0 } ?: return
         if (!markHandled("$account|$talker|$msgSvrId")) return
@@ -193,7 +187,6 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
                         groupId = talker,
                         senderWxId = senderWxId,
                         keyword = hitKeyword,
-                        msgSvrId = msgSvrId,
                     )
                 } ?: WeLogger.w(TAG, "kick task timeout: group=$talker sender=$senderWxId")
             } catch (e: CancellationException) {
@@ -209,59 +202,36 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
         groupId: String,
         senderWxId: String,
         keyword: String,
-        msgSvrId: Long,
     ) {
-        val selfWxId = WeApi.selfWxId
-        if (!isActive || !groupAutomationAllowed(expectedAccount, groupId) || groupId !in whitelistGroups) {
-            WeLogger.w(TAG, "self wxId unavailable, skip")
-            return
+        fun permitted() = isActive && configuredEnabled &&
+            GroupManagementStore.activeFor(expectedAccount, groupId) && groupId in whitelistGroups &&
+            keyword in parseKeywords(groupWords(expectedAccount, groupId) ?: keywordsRaw)
+        fun authorized(): Boolean {
+            val self = resolveRole(groupId, expectedAccount)
+            if (self != ROLE_OWNER && self != ROLE_ADMIN) return false
+            val sender = resolveRole(groupId, senderWxId)
+            return sender == ROLE_MEMBER || (self == ROLE_OWNER && sender == ROLE_ADMIN && !skipAdminSender)
         }
-        if (senderWxId == selfWxId) return
-
-        // 护栏 2：自己必须是群主或管理员
-        val selfRole = resolveRole(groupId, selfWxId)
-        if (selfRole != ROLE_OWNER && selfRole != ROLE_ADMIN) {
-            WeLogger.w(TAG, "skip kick in $groupId: self is not owner/admin")
-            return
+        fun record(result: String) = GroupManagementHistory.append(
+            expectedAccount, groupId, senderWxId, "关键词 · 移出", result,
+        )
+        if (!permitted() || senderWxId == expectedAccount) return
+        if (!authorized()) return record(GroupRemovalResult.DENIED.description)
+        if (!acquireKickQuota(groupId)) return record("已达本群每分钟上限，未提交")
+        val result = kickGate.withPermit {
+            GroupManagementActions.remove(expectedAccount, groupId, senderWxId, ::permitted, ::authorized)
         }
-
-        // 护栏 3：不要踢群主/管理员
-        val senderRole = resolveRole(groupId, senderWxId)
-        if (senderRole == ROLE_UNKNOWN || senderRole == ROLE_OWNER ||
-            (senderRole == ROLE_ADMIN && (skipAdminSender || selfRole != ROLE_OWNER))
-        ) return
-
-        // 护栏 5：频率限制
-        if (!acquireKickQuota(groupId)) {
-            WeLogger.w(TAG, "kick rate limit reached for $groupId, skip $senderWxId")
-            return
-        }
-
-        fun permitted() = isActive && groupAutomationAllowed(expectedAccount, groupId) && groupId in whitelistGroups
-        if (!permitted()) return
-        if (recallMessage && msgSvrId > 0L) {
-            val recalled = runCatching { WeMessageApi.revokeMsgByMsgSvrId(msgSvrId) }
-                .onFailure { WeLogger.e(TAG, "recall failed: msgSvrId=$msgSvrId", it) }
-                .getOrDefault(false)
-            WeLogger.i(TAG, "recall msgSvrId=$msgSvrId result=$recalled")
-        }
-
-        val submitted = kickGate.withPermit {
-            permitted() && WeGroupApi.submitMemberRemoval(groupId, listOf(senderWxId))
-        }
-        if (!submitted) return
-        WeLogger.i(TAG, "member removal submitted")
-
-        if (notifyOnKick && permitted()) {
+        record(result.description)
+        if (result == GroupRemovalResult.ABSENT && notifyOnKick && permitted()) {
             val nickname = runCatching { WeDatabaseApi.getGroupMemberDisplayName(groupId, senderWxId) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: senderWxId
-            val text = noticeTemplate
+            val text = currentNoticeTemplate()
                 .replace("{nickname}", nickname)
                 .replace("{keyword}", keyword)
                 .replace("{group}", runCatching { WeDatabaseApi.getDisplayName(groupId) }.getOrDefault(groupId))
-            if (text.isNotBlank()) {
+            if (text.isNotBlank() && notifyOnKick && permitted()) {
                 val ok = runCatching { WeMessageApi.sendText(groupId, text) }.getOrDefault(false)
                 if (!ok) WeLogger.e(TAG, "kick notice send failed: group=$groupId")
             }
@@ -301,6 +271,9 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
         }
     }
 
+    internal fun isManager(group: String, account: String): Boolean =
+        groupAutomationAllowed(account, group) && resolveRole(group, account) in setOf(ROLE_OWNER, ROLE_ADMIN)
+
     internal fun mayRemoveOrdinaryMember(group: String, account: String, sender: String): Boolean {
         if (sender == account) return false
         val role = resolveRole(group, account)
@@ -334,6 +307,9 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
 
     internal fun globalWords() = keywordsRaw
 
+    internal fun hasUsableWords(account: String, group: String) =
+        parseKeywords(groupWords(account, group) ?: keywordsRaw).isNotEmpty()
+
     internal fun groupWords(account: String, group: String) = WePrefs.getString("group_kick_words:$account:$group")
 
     internal fun saveGroup(account: String, group: String, enabled: Boolean, words: String?) {
@@ -353,11 +329,10 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
             var keywordsState by remember { mutableStateOf(keywordsRaw) }
-            var recallState by remember { mutableStateOf(recallMessage) }
             var notifyState by remember { mutableStateOf(notifyOnKick) }
             var skipAdminState by remember { mutableStateOf(skipAdminSender) }
             var rateState by remember { mutableStateOf(rateLimitPerMinute.toString()) }
-            var noticeState by remember { mutableStateOf(noticeTemplate) }
+            var noticeState by remember { mutableStateOf(currentNoticeTemplate()) }
             var whitelistState by remember { mutableStateOf(whitelistGroups) }
             var groups by remember { mutableStateOf<List<IWeContact>>(emptyList()) }
 
@@ -414,12 +389,7 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        ListItem(
-                            modifier = Modifier.clickable { recallState = !recallState },
-                            trailingContent = { Switch(checked = recallState, onCheckedChange = null) },
-                            headlineContent = { Text("踢人前撤回该消息") },
-                            supportingContent = { Text("失败不影响踢人（例如消息已过期）") }
-                        )
+                        Text("只核对成员是否已离群，不撤回或删除对方消息。未确认时不发成功提示，可在群聊管理查看处理记录。")
                         ListItem(
                             modifier = Modifier.clickable { skipAdminState = !skipAdminState },
                             trailingContent = { Switch(checked = skipAdminState, onCheckedChange = null) },
@@ -429,7 +399,7 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
                         ListItem(
                             modifier = Modifier.clickable { notifyState = !notifyState },
                             trailingContent = { Switch(checked = notifyState, onCheckedChange = null) },
-                            headlineContent = { Text("踢人后在群内提示") }
+                            headlineContent = { Text("核实名单后在群内提示") }
                         )
                         if (notifyState) {
                             OutlinedTextField(
@@ -445,12 +415,11 @@ object KeywordKickMember : ClickableFeature(), WeDatabaseListenerApi.IInsertList
                     Button(onClick = {
                         keywordsRaw = keywordsState
                         whitelistGroups = whitelistState
-                        recallMessage = recallState
                         skipAdminSender = skipAdminState
                         notifyOnKick = notifyState
                         rateLimitPerMinute = (rateState.toIntOrNull() ?: 5).coerceIn(1, 60)
                         noticeTemplate = noticeState.ifBlank {
-                            "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已提交移出请求"
+                            "〔自动管理〕成员 {nickname} 触发关键词「{keyword}」，已核实不在群内"
                         }
                         if (whitelistGroups.isEmpty()) {
                             showToast(context, "未选择生效群，关键词踢人不会执行")

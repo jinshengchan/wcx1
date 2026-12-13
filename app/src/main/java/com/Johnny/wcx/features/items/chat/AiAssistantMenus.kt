@@ -79,7 +79,7 @@ internal object AiToolSettings {
 @Feature(name = "AI 助手菜单", categories = ["API"], description = "注册输入栏、消息和朋友圈里的 AI 工具")
 object AiAssistantMenus : ApiFeature() {
     internal val inputTools = listOf(
-        AiTool.CHAT_SUMMARY, AiTool.TODO, AiTool.REPLY, AiTool.Q_AND_A, AiTool.ANNOUNCEMENT,
+        AiTool.CHAT_SUMMARY, AiTool.CHAT_TODAY, AiTool.TODO, AiTool.REPLY, AiTool.Q_AND_A, AiTool.ANNOUNCEMENT,
         AiTool.UNREAD, AiTool.TODAY, AiTool.WEEKLY, AiTool.SEARCH, AiTool.MINUTES, AiTool.NEED_REPLY,
     )
     internal val messageTools = listOf(AiTool.REMARK, AiTool.IMAGE, AiTool.POLISH, AiTool.LONG_TEXT)
@@ -237,6 +237,10 @@ internal fun showAiTool(
         showToast(context, "微信账号已切换，请重新打开 AI 助手")
         return
     }
+    val draftFooter = if (talker != null && tool.allowsDraft && WeCurrentConversationApi.value == talker)
+        WeCurrentConversationApi.chatFooter?.let { java.lang.ref.WeakReference(it) } else null
+    fun current() = AiConfig.isMasterEnabled && AiConfig.account() == selection.account &&
+        AiToolSettings.enabled(tool) && (talker == null || AiAssistantTools.visible(talker))
     showComposeDialog(context) {
         val scope = rememberCoroutineScope()
         var input by remember { mutableStateOf("") }
@@ -281,6 +285,7 @@ internal fun showAiTool(
                     val scopeDescription = when (tool) {
                         AiTool.UNREAD -> "近期未读会话的部分消息"
                         AiTool.NEED_REPLY -> "最近七天内活跃会话的部分消息"
+                        AiTool.CHAT_TODAY -> "仅本会话今天的消息（最多 200 条，过长会截取）"
                         AiTool.TODAY, AiTool.DAILY_REPORT -> "今天活跃会话的部分消息"
                         AiTool.WEEKLY -> "本周活跃会话的部分消息"
                         AiTool.SEARCH -> "最近三十天内匹配关键词的消息片段"
@@ -318,6 +323,26 @@ internal fun showAiTool(
                     if (errorMessage.isNotBlank()) Text(errorMessage)
                     if (result.isNotBlank()) {
                         Text(result)
+                        if (draftFooter != null) {
+                            TextButton(enabled = !loading && result.length <= 4000, onClick = {
+                                val footer = draftFooter.get()
+                                val filled = runCatching {
+                                    if (footer == null || !current() || !footer.isAttachedToWindow || !footer.isShown ||
+                                        WeCurrentConversationApi.value != talker || WeCurrentConversationApi.chatFooter !== footer ||
+                                        !footer.lastText.isNullOrEmpty()) false
+                                    else {
+                                        footer.setMode(1)
+                                        if (!footer.lastText.isNullOrEmpty() || WeCurrentConversationApi.chatFooter !== footer ||
+                                            WeCurrentConversationApi.value != talker || !current()) false
+                                        else { footer.lastText = result; true }
+                                    }
+                                }.getOrDefault(false)
+                                if (filled) {
+                                    showToast(context, "已填入当前会话，请检查后手动发送")
+                                    onDismiss()
+                                } else showToast(context, "当前会话已变化或已有草稿，未覆盖输入框")
+                            }) { Text(if (result.length > 4000) "内容过长，请复制后编辑" else "填入当前会话草稿") }
+                        }
                         AiShareImageButton(context, selection.account, tool.title, result) {
                             talker == null || AiAssistantTools.visible(talker)
                         }
@@ -353,16 +378,19 @@ internal fun showAiTool(
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
             confirmButton = {
+                val hasResult = result.isNotBlank() || comment != null
                 if (result.isNotBlank()) {
-                    TextButton(onClick = {
-                        if (AiConfig.account() == selection.account && AiConfig.isMasterEnabled) copyToClipboard(result)
+                    TextButton(enabled = !loading, onClick = {
+                        if (current()) copyToClipboard(result)
                     }) { Text("复制") }
-                } else if (comment == null) {
+                }
+                if (!hasResult || (tool != AiTool.WORK_PROGRESS && tool != AiTool.DAILY_REPORT)) {
                     TextButton(
                         enabled = !loading && (tool.inputLabel == null || input.isNotBlank()) &&
                             (momentsPost == null || momentsPost.text.isNotBlank() || includeImages),
                         onClick = {
                             if (loading) return@TextButton
+                            if (!current()) { errorMessage = "账号、工具或会话已变化，请重新打开"; return@TextButton }
                             val reportDate = if (tool == AiTool.DAILY_REPORT) LocalDate.now() else null
                             loading = true
                             errorMessage = ""
@@ -388,11 +416,15 @@ internal fun showAiTool(
                                         }
                                         response
                                     }
-                                    check(AiConfig.isMasterEnabled && AiConfig.account() == selection.account) {
+                                    check(current() && AiConfig.selection(AiConfig.Purpose.TOOLS)?.id == selection.id) {
                                         "总开关或微信账号已变化"
                                     }
                                     when (generated) {
-                                        is AiMomentsComment.Result -> comment = generated
+                                        is AiMomentsComment.Result -> {
+                                            copiedIndex = null
+                                            showReasoning = false
+                                            comment = generated
+                                        }
                                         is String -> {
                                             result = generated
                                             onResult?.invoke(generated)
@@ -407,7 +439,7 @@ internal fun showAiTool(
                                 }
                             }
                         },
-                    ) { Text("生成") }
+                    ) { Text(if (hasResult) "重新生成" else "生成") }
                 }
             },
         )

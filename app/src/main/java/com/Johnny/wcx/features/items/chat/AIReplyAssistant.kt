@@ -20,16 +20,12 @@ import com.composables.icons.materialsymbols.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import com.Johnny.wcx.features.ai.AiWireProtocol
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.ui.content.AlertDialogContent
 import com.Johnny.wcx.ui.content.DefaultColumn
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToast
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 internal object AIReplyAssistant {
     private val purposes = listOf(
@@ -156,7 +152,7 @@ internal object AIReplyAssistant {
             }
         }
         if (chosen != null) {
-            val options = (listOf(chosen.model) + chosen.models).filter(String::isNotBlank).distinct()
+            val options = (listOf(chosen.model) + chosen.options.favorites + chosen.models).filter(String::isNotBlank).distinct()
             if (options.size > 1) {
                 var selecting by remember(selected) { mutableStateOf(false) }
                 Column {
@@ -229,82 +225,10 @@ internal object AIReplyAssistant {
 
     private fun editProfile(context: ComponentActivity, profile: ReplyProfiles.Provider?, state: ReplyProfiles.State, changed: () -> Unit) {
         showComposeDialog(context) {
-            val scope = rememberCoroutineScope()
-            var name by remember { mutableStateOf(profile?.name ?: "新配置") }
-            var url by remember { mutableStateOf(profile?.url ?: "https://api.deepseek.com/chat/completions") }
-            var key by remember { mutableStateOf(profile?.key ?: "") }
-            var model by remember { mutableStateOf(profile?.model ?: "deepseek-flash") }
-            var protocol by remember { mutableStateOf(profile?.protocol ?: AiWireProtocol.CHAT) }
-            var protocolMenu by remember { mutableStateOf(false) }
-            var loading by remember { mutableStateOf(false) }
-            var error by remember { mutableStateOf<String?>(null) }
-            var models by remember { mutableStateOf(profile?.models.orEmpty()) }
-            val usage = profile?.let { usageLabel(state, it.id) }
-            AlertDialogContent(
-                title = { Text("模型配置") },
-                text = { DefaultColumn(scrollable = true) {
-                    if (usage != null) Text("当前账号使用范围：$usage。编辑服务和密钥也会影响共用配置的其他账号。")
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("配置名称") }, singleLine = true)
-                    TextButton(onClick = { protocolMenu = true }) { Text("协议：${protocol.label} ▾") }
-                    DropdownMenu(expanded = protocolMenu, onDismissRequest = { protocolMenu = false }) {
-                        AiWireProtocol.entries.forEach { option ->
-                            DropdownMenuItem(text = { Text(option.label) }, onClick = {
-                                if (protocol != option) { protocol = option; models = emptyList(); error = null }
-                                protocolMenu = false
-                            })
-                        }
-                    }
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it; models = emptyList(); error = null },
-                        label = { Text("API 地址") },
-                        supportingText = { Text(when (protocol) {
-                            AiWireProtocol.GEMINI -> "例如 https://generativelanguage.googleapis.com/v1beta"
-                            AiWireProtocol.OLLAMA -> "例如 http://192.168.1.10:11434，内网 HTTP 请留空密钥"
-                            AiWireProtocol.ANTHROPIC -> "例如 https://api.anthropic.com/v1"
-                            AiWireProtocol.RESPONSES -> "例如 https://api.openai.com/v1"
-                            AiWireProtocol.CHAT -> "通常填写到 /v1"
-                        } + "。自定义完整请求路径可在末尾加 #。") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(value = key, onValueChange = { key = it; models = emptyList(); error = null }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("默认模型名称") }, singleLine = true)
-                    TextButton(enabled = !loading && (key.isNotBlank() || protocol == AiWireProtocol.OLLAMA), onClick = {
-                        loading = true; error = null
-                        val requestedUrl = url; val requestedKey = key.trim(); val requestedProtocol = protocol
-                        fun stillCurrent() = url == requestedUrl && key.trim() == requestedKey && protocol == requestedProtocol
-                        scope.launch {
-                            try {
-                                val endpoint = requestedProtocol.endpoint(requestedUrl, models = true)
-                                val request = requestedProtocol.request(endpoint, requestedKey).build()
-                                val list = requestedProtocol.modelIds(SmartReplyClient.request(request, SmartReplyClient.Owner.MODELS))
-                                if (stillCurrent()) {
-                                    models = list
-                                    if (list.isEmpty()) error = "未返回模型，可手动填写"
-                                }
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { if (stillCurrent()) error = SmartReplyClient.errorText(e) }
-                            finally { loading = false }
-                        }
-                    }) { Text(if (loading) "读取中…" else "读取可用模型") }
-                    models.forEach { id -> TextButton(onClick = { model = id }) { Text(id) } }
-                    if (profile != null) TextButton(onClick = {
-                        confirmDelete(context, profile) { changed(); onDismiss() }
-                    }) { Text("删除此配置") }
-                    error?.let { Text(it) }
-                    Text("保存后可在「模型管理」中按用途选择。打开、保存和切换配置不发送测试请求。")
-                } },
-                confirmButton = { TextButton(onClick = {
-                    try {
-                        ReplyProfiles.save(profile?.id, name, url, key, model, models, protocol)
-                        AIAutoReply.cancelPending()
-                        SmartReplyClient.cancel(SmartReplyClient.Owner.MANUAL)
-                        changed(); onDismiss()
-                    } catch (e: Exception) {
-                        error = if (e is IllegalArgumentException) "请检查配置名称、密钥格式及模型；最多保留 8 份配置" else SmartReplyClient.errorText(e)
-                    }
-                }) { Text("保存") } },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+            AiModelEditor(profile, profile?.let { usageLabel(state, it.id) },
+                onDelete = { if (profile != null) confirmDelete(context, profile) { changed(); onDismiss() } },
+                onDismiss = onDismiss,
+                onSaved = { changed(); onDismiss() },
             )
         }
     }

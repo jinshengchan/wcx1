@@ -118,9 +118,9 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
         // A version-specific gap adjustment must not disable the base card styling.
         // Validate the actual method rather than the shared delegate's placeholder flag.
         val refresh = runCatching { methodRefreshBottomHeight.method }.getOrNull()
-        if (refresh != null && refresh.returnType == Void.TYPE &&
+        val gapSupported = refresh != null && refresh.returnType == Void.TYPE &&
             ChatFooter::class.java.isAssignableFrom(refresh.declaringClass)
-        ) {
+        if (gapSupported) {
             WeLogger.i(TAG, "layout-diag-v1 refresh hook: ${refresh.declaringClass.name}.${refresh.name}")
             refresh.hookAfter {
                 val footer = thisObject as? ChatFooter ?: return@hookAfter
@@ -140,18 +140,22 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
         }?.hookAfter {
             val activity = thisObject as? ChattingUI ?: return@hookAfter
             if (!configuredEnabled) return@hookAfter
-            val footer = findChatFooter(activity) ?: return@hookAfter
+            val footer = findChatFooter(activity, visibleOnly = true) ?: return@hookAfter
             applyDrawingStyle(footer)
             applySideMargins(footer)
+            if (gapSupported) applyBottomGap(footer)
             logLayout(footer, "layout/attach/resume")
         }
         runOnUiThread {
             if (!isActive || !configuredEnabled) return@runOnUiThread
             val activity = getTopMostActivity() ?: return@runOnUiThread
-            val footer = findChatFooter(activity, visibleOnly = true) ?: return@runOnUiThread
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             runCatching {
+                val footer = findChatFooter(activity, visibleOnly = true) ?: return@runCatching
                 applyDrawingStyle(footer)
                 applySideMargins(footer)
+                // A preloaded footer may not refresh the keyboard margin again until the next tap.
+                if (gapSupported) applyBottomGap(footer)
             }.onFailure { WeLogger.w(TAG, "Late floating footer attach failed", it) }
         }
     }
@@ -187,7 +191,7 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
     private val floatingOutlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
             val r = view.resources.displayMetrics.density * cornerRadiusDp
-            outline.setRoundRect(0, 0, view.width, outlineHeight(view), r)
+            outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), outlineHeight(view), r)
         }
     }
 

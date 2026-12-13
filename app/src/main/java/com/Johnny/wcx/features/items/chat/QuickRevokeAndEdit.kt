@@ -49,7 +49,10 @@ object QuickRevokeAndEdit : SwitchFeature(), WeChatMessageContextMenuApi.IMenuIt
 
     fun quickRevokeAndEdit(context: Context, msgInfo: MessageInfo) {
         val chatFooter = WeCurrentConversationApi.chatFooter ?: return
-        WeMessageApi.revokeMsg(msgInfo)
+        if (!WeMessageApi.revokeMsg(msgInfo)) {
+            com.Johnny.wcx.utils.android.showToast(context, "撤回未提交，已保留原输入")
+            return
+        }
         if (msgInfo.type == MessageType.QUOTE) {
             chatFooter.lastText = msgInfo.quoteMsgActualContent ?: ""
             WeMessageApi.setReferringMessage(

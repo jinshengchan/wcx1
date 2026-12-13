@@ -5,6 +5,7 @@ import dev.ujhhgtg.reflekt.utils.createInstance
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexMethod
+import com.Johnny.wcx.dexkit.resolution.DexResolutionContext
 import com.Johnny.wcx.features.api.core.WeConversationApi.hideConversation
 import com.Johnny.wcx.features.api.core.WeConversationApi.reloadConversations
 import com.Johnny.wcx.features.core.ApiFeature
@@ -55,7 +56,14 @@ object WeConversationApi : ApiFeature(), IResolveDex {
     private val methodUpdateUnreadByTalker by dexMethod {
         matcher {
             declaredClass(classConversationStorage.clazz)
-            usingEqStrings("MicroMsg.ConversationStorage", "updateUnreadByTalker %s")
+            // v349 的 8.0.80 已读路径；不替换旧版的已知入口。
+            if (DexResolutionContext.host.versionName == "8.0.80") {
+                usingEqStrings("MicroMsg.ConversationStorage", "atCount", "UnReadInvite")
+                paramTypes(String::class.java)
+                returnType(Boolean::class.javaPrimitiveType!!)
+            } else {
+                usingEqStrings("MicroMsg.ConversationStorage", "updateUnreadByTalker %s")
+            }
         }
     }
 
@@ -216,26 +224,32 @@ object WeConversationApi : ApiFeature(), IResolveDex {
             .invoke(groupId)!!
     }
 
-    fun markAllAsRead() {
-        val cursor = WeDatabaseApi.rawQuery("SELECT username FROM rconversation WHERE unReadCount>0 OR unReadMuteCount>0 OR atCount>0")
-        while (cursor.moveToNext()) {
-            val talker = cursor.getString(0)
-            try {
-                methodUpdateUnreadByTalker.method.invoke(conversationStorage, talker)
-                WeLogger.d(TAG, "marked $talker as read")
-            } catch (ex: Exception) {
-                WeLogger.w(TAG, "exception while updating unread count for $talker", ex)
-            }
+    internal val canMarkRead: Boolean
+        get() = !methodUpdateUnreadByTalker.isPlaceholder && !classConversationStorage.isPlaceholder
+
+    /** 先关闭游标再修改会话，避免处理过程中未读集合变化导致漏项。 */
+    internal fun unreadTalkers(): Set<String> = WeDatabaseApi.rawQuery(
+        "SELECT username FROM rconversation WHERE unReadCount>0 OR unReadMuteCount>0 OR atCount>0"
+    ).use { cursor ->
+        buildSet {
+            while (cursor.moveToNext()) cursor.getString(0)?.takeIf { it.isNotBlank() }?.let(::add)
         }
-        cursor.close()
+    }
+
+    fun markAllAsRead() {
+        unreadTalkers().forEach(::markAsRead)
     }
 
     fun markAsRead(talker: String) {
+        if (talker.isBlank() || !canMarkRead) return
         try {
-            methodUpdateUnreadByTalker.method.invoke(conversationStorage, talker)
-            WeLogger.d(TAG, "marked $talker as read")
+            val method = methodUpdateUnreadByTalker.method
+            if (Modifier.isStatic(method.modifiers) ||
+                !method.parameterTypes.contentEquals(arrayOf(String::class.java))
+            ) return
+            method.invoke(conversationStorage, talker)
         } catch (ex: Exception) {
-            WeLogger.w(TAG, "exception while updating unread count for $talker", ex)
+            WeLogger.w(TAG, "会话已读操作未完成：${ex.javaClass.simpleName}")
         }
     }
 

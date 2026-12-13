@@ -20,6 +20,12 @@ internal data class GroupManagementRules(
     val adWords: String = "",
     val allowWords: String = "",
     val rememberOffenders: Boolean = false,
+    val exemptMembers: Set<String> = emptySet(),
+    val warningResetHours: Int = 72,
+    val longMessageLimit: Int = 800,
+    val burstCount: Int = 6,
+    val burstSeconds: Int = 10,
+    val warningTemplate: String = "%name%，请遵守群规：%kind%%progress%",
 )
 
 internal enum class GroupAdAction(val title: String) {
@@ -43,6 +49,22 @@ internal object GroupManagementStore {
     }
     private val defaults = GroupManagementRules()
     private val cachedRules = LruCache<String, GroupManagementRules>(16, 0.75f, 128)
+
+    private fun pausedKey(account: String) = "group_manage_paused:$account"
+
+    fun pausedGroups(account: String): Set<String> =
+        WePrefs.getStringSetOrDef(pausedKey(account), emptySet())
+
+    fun activeFor(account: String, group: String) =
+        groupAutomationAllowed(account, group) && group !in pausedGroups(account)
+
+    /** Mutate just the reviewed groups. Hidden and currently unavailable groups retain their state. */
+    @Synchronized
+    fun updatePaused(account: String, pause: Set<String>, resume: Set<String>) {
+        require(pause.intersect(resume).isEmpty() && (pause + resume).all { groupAutomationAllowed(account, it) })
+        val updated = (pausedGroups(account) - resume) + pause
+        WePrefs.putStringSet(pausedKey(account), updated)
+    }
 
     private fun key(account: String, group: String?) = "group_manage_rules:$account:${group.orEmpty()}"
 

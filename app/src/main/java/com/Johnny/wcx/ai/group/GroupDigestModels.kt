@@ -56,6 +56,7 @@ data class GroupDigestConfig(
     val workDetails: GroupWorkProgress? = null,
     internal val workRevision: String = "",
     internal val workReport: GroupWorkReportCache? = null,
+    val summaryFocus: String = "",
 ) {
     internal val unread: Int get() = digests.count { !it.read }
     val workProgressText: String get() = workDetails?.displayText() ?: workProgress

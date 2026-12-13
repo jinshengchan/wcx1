@@ -1,17 +1,17 @@
 package com.Johnny.wcx.features.core
 
+import android.os.Looper
 import com.tencent.mm.ui.LauncherUI
 import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.cache.DexCacheManager
 import com.Johnny.wcx.features.api.ui.WeSettingsInjector
-import com.Johnny.wcx.features.items.chat.FloatingChatFooter
-import com.Johnny.wcx.features.items.chat.FloatingChatHeader
 import com.Johnny.wcx.ui.content.DexResolver
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.TargetProcesses
 import com.Johnny.wcx.utils.VersionCompat
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.runOnUiThread
 import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,15 +27,37 @@ object FeaturesLoader {
 
     private const val TAG = "FeaturesLoader"
 
+    /** 仅恢复本次适配成功的注册项。正常冷启动仍同步执行，不在扫描工作线程启动 UI。 */
     internal fun activateResolvedFeatures(items: List<IResolveDex>) {
-        if (!TargetProcesses.isInMain) return
-        if (items.any { it === WeSettingsInjector }) WeSettingsInjector.ensureModernEntry()
-        for (feature in listOf(FloatingChatFooter, FloatingChatHeader)) {
-            if (items.any { it === feature } && !feature.isActive) {
-                runCatching { feature.startup() }
-                    .onFailure { WeLogger.e(TAG, "startup after DEX repair failed for ${feature.displayName}", it) }
+        if (!TargetProcesses.isInMain || items.isEmpty()) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val snapshot = items.toList()
+            runOnUiThread { activateResolvedFeatures(snapshot) }
+            return
+        }
+
+        // 扫描进度的显示名可能同名，不能用它恢复未成功的另一个功能。
+        // 沿用注册顺序和 startup()，让各项自行检查进程、总开关和保存的选择。
+        val resolved = items.toSet()
+        for (feature in FeaturesProvider.ALL_HOOK_ITEMS) {
+            if (feature !is IResolveDex || feature !in resolved) continue
+            if (feature === WeSettingsInjector) {
+                // 设置入口在缓存不全时也已先行启动，仅补新版入口，不能重复挂载旧版。
+                runCatching { WeSettingsInjector.ensureModernEntry() }
+                    .onFailure { WeLogger.e(TAG, "settings entry refresh failed", it) }
+            } else if (!feature.isActive) {
+                startIfAvailable(feature)
             }
         }
+    }
+
+    private fun startIfAvailable(feature: BaseFeature) {
+        runCatching {
+            // 必须在加载缓存或解析成功后检查，未初始化的委托也可能报告不可用。
+            val reason = feature.unavailableReason
+            if (reason == null) feature.startup()
+            else WeLogger.i(TAG, "skipping ${feature.name}: $reason")
+        }.onFailure { WeLogger.e(TAG, "startup failed for ${feature.displayName}", it) }
     }
 
     fun loadFeatures() {
@@ -109,7 +131,7 @@ object FeaturesLoader {
                     WeLogger.w(TAG, "$path: loaded $loaded/$total delegates from cache, missing: $missingKeys")
                     failedItems += item
                     // 已命中的委托此时已经可用；hook 仍然跳过（见 loadFeatures），
-                    // 等 DexKit 把缺失的部分补齐、cache 更新后下次启动即完整。
+                    // 解析成功后由 activateResolvedFeatures 在主线程补启动。
                 }
             } catch (e: Exception) {
                 WeLogger.e(TAG, "cache load failed for $path", e)

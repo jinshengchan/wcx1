@@ -7,13 +7,19 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import com.Johnny.wcx.activity.settings.SettingsActivity
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeConversationApi
+import com.Johnny.wcx.features.items.batch.ConversationBatchData
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 /**
  * 微信页面快捷动作的唯一实现。
@@ -128,28 +134,51 @@ object WeChatQuickActions {
         }
     }
 
-    /**
-     * 标记全部已读并刷新会话列表。
-     *
-     * 只改数据库不会让聊天列表角标立刻消失，必须接着刷新；两件事都可能在 5~10ms 以上，
-     * 所以放到独立 scope（不依赖调用方的 Compose scope，浮层关闭也不会被取消）。
-     */
+    private val marking = AtomicBoolean()
+
     fun markAllReadAsync(host: Activity? = null) {
+        markReadAsync(null, runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
+    }
+
+    /** 仅响应用户点击；null 表示全部，空选择绝不扩大到全部。与未读面板共用账号校验及回查。 */
+    internal fun markReadAsync(selected: Set<String>?, account: String) {
+        if (account.isBlank()) return toast("微信账号尚未就绪")
+        if (!marking.compareAndSet(false, true)) return toast("正在处理未读会话")
         ioScope.launch {
-            val updated = runCatching { WeConversationApi.markAllAsRead() }
-                .onFailure { WeLogger.w(TAG, "标全部已读失败：" + (it.message ?: it.javaClass.simpleName)) }
-                .isSuccess
-            val refreshed = runCatching { WeConversationApi.reloadConversations() }
-                .onFailure { WeLogger.w(TAG, "刷新会话列表失败：" + (it.message ?: it.javaClass.simpleName)) }
-                .isSuccess
-            WeLogger.i(TAG, "标全部已读：更新=$updated，刷新=$refreshed")
-            toast(
-                when {
-                    !updated -> "清空未读失败，详见日志"
-                    !refreshed -> "已标为已读，刷新列表失败"
-                    else -> "已将全部未读消息标为已读"
+            try {
+                val source = ConversationBatchData.capture()
+                check(WeApi.selfWxId == account && source.isCurrent())
+                val requested = if (selected == null) WeConversationApi.unreadTalkers()
+                    else source.stillUnread(selected)
+                check(source.isCurrent())
+                if (requested.isEmpty()) {
+                    toast(if (selected == null) "当前没有未读会话" else "所选会话没有未读消息")
+                    return@launch
                 }
-            )
+                if (!WeConversationApi.canMarkRead) {
+                    toast("当前版本已读功能尚未就绪，请检查 DEX 适配")
+                    return@launch
+                }
+                // 原生已读会同步通知列表观察者，与未读面板一样分批回主线程。
+                withContext(Dispatchers.Main) {
+                    for ((index, id) in requested.withIndex()) {
+                        check(source.isCurrent())
+                        WeConversationApi.markAsRead(id)
+                        if ((index + 1) % 16 == 0) yield()
+                    }
+                    if (source.isCurrent()) WeConversationApi.reloadConversations()
+                }
+                val remaining = source.stillUnread(requested).size
+                toast(if (remaining == 0) "本次已读 ${requested.size} 个会话"
+                    else "本次已读 ${requested.size - remaining} 个，仍有 ${remaining} 个未读")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                WeLogger.w(TAG, "已读结果未确认：${e.javaClass.simpleName}")
+                toast("无法确认已读结果，请检查当前账号和会话列表")
+            } finally {
+                marking.set(false)
+            }
         }
     }
 

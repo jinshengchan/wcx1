@@ -3,6 +3,7 @@ package com.Johnny.wcx.features.items.contacts
 import com.Johnny.wcx.R
 
 import android.app.Activity
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,9 +12,16 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Chevron_right
@@ -31,6 +40,7 @@ import com.tencent.mm.ui.chatting.ChattingUI
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.isSubclassOf
 import com.Johnny.wcx.dexkit.abc.IResolveDex
+import com.Johnny.wcx.dexkit.dsl.DexMethodDelegate
 import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
@@ -40,6 +50,7 @@ import com.Johnny.wcx.features.api.ui.WeMainActivityBeautifyApi
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
 
+import com.Johnny.wcx.features.items.contacts.hidecontacts.TemporaryContactVisibility
 import com.Johnny.wcx.features.items.contacts.hidecontacts.installListHooks
 import com.Johnny.wcx.features.items.contacts.hidecontacts.installMomentsHooks
 import com.Johnny.wcx.features.items.contacts.hidecontacts.installSchedules
@@ -108,15 +119,55 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         override fun onReceive(context: Context, intent: Intent?) {
             if (intent?.action != Intent.ACTION_SCREEN_OFF) return
 
+            val wasTemporarilyShown = temporarilyShown
+            restoreTemporaryVisibility()
             val chattingUi = chattingUi?.get() ?: return
             val wxId = chattingUi.intent.getStringExtra("Chat_User")
-            if (temporarilyShown || wxId !in hiddenContacts) return
+            if (wasTemporarilyShown || wxId !in hiddenContacts) return
 
             exitToMainActivity()
         }
     }
 
     private var chattingUi: WeakReference<ChattingUI>? = null
+
+    private val visibleActivities = TemporaryContactVisibility<Activity>()
+    private val visibilityHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var visibilityCallbacksRegistered = false
+    private val restoreOnBackground = Runnable {
+        if (visibilityCallbacksRegistered && visibleActivities.isBackground()) restoreTemporaryVisibility()
+    }
+
+    private fun restoreTemporaryVisibility() {
+        if (isActive && restoreOnLeave && temporarilyShown) {
+            runCatching { setTemporarilyShown(false) }
+                .onFailure { WeLogger.w(TAG, "could not refresh the hidden-contacts list", it) }
+        }
+    }
+
+    private val visibilityCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityStarted(activity: Activity) {
+            visibleActivities.start(activity)
+            visibilityHandler.removeCallbacks(restoreOnBackground)
+        }
+
+        override fun onActivityResumed(activity: Activity) = onActivityStarted(activity)
+
+        override fun onActivityStopped(activity: Activity) {
+            if (visibleActivities.stop(activity, activity.isChangingConfigurations) && temporarilyShown) {
+                visibilityHandler.removeCallbacks(restoreOnBackground)
+                // Check after normal activity handoffs, not during an in-app switch or rotation.
+                visibilityHandler.postDelayed(restoreOnBackground, 250L)
+            }
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+            visibleActivities.forget(activity)
+        }
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+    }
 
     // Registered against the application context, exactly once. It used to be registered on the
     // LauncherUI Activity inside doOnCreate — so every Activity recreation added another
@@ -225,8 +276,6 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 .firstField { type { it isSubclassOf Activity::class } }
                 .get()!! as Activity
 
-            registerScreenOffReceiver()
-
             // Triple-click on the main-screen title to toggle temporary show/hide.
             val titleView = context.window?.decorView
                 ?.findViewById<TextView>(android.R.id.text1) ?: return@hookAfter
@@ -322,9 +371,23 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         installSchedules()
 
         WeConversationApi.reloadConversations()
+        if (!visibilityCallbacksRegistered) {
+            runCatching {
+                HostInfo.application.registerActivityLifecycleCallbacks(visibilityCallbacks)
+                visibilityCallbacksRegistered = true
+            }.onFailure { WeLogger.w(TAG, "failed to register contact visibility callbacks", it) }
+        }
+        runCatching { registerScreenOffReceiver() }
+            .onFailure { WeLogger.w(TAG, "failed to register screen off receiver", it) }
     }
 
     override fun onDisable() {
+        if (visibilityCallbacksRegistered) {
+            HostInfo.application.unregisterActivityLifecycleCallbacks(visibilityCallbacks)
+            visibilityCallbacksRegistered = false
+            visibilityHandler.removeCallbacks(restoreOnBackground)
+            visibleActivities.reset()
+        }
         uninstallSchedules()
         unregisterScreenOffReceiver()
         ShakeDetector.stop()
@@ -446,7 +509,7 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
     }
 
-    private var temporarilyShown = false
+    @Volatile private var temporarilyShown = false
 
     /**
      * The predicate every hook should use: a contact counts as hidden only while the temporary-show
@@ -460,6 +523,7 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
     internal val autoRejectVoipEnabled: Boolean get() = autoRejectVoip
 
     private var autoRejectVoip by prefOption("hide_auto_reject", false)
+    private var restoreOnLeave by prefOption("hide_restore_on_leave", true)
     private var tripleClickTitle by prefOption("hide_triple_click_title", false)
 
     // Three taps within this window on the main-screen title register as a triple-click.
@@ -563,6 +627,49 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
     }
 
+    private fun showVisibilityDiagnostics(context: ComponentActivity) {
+        fun status(vararg targets: DexMethodDelegate): String {
+            // Reading descriptors is passive. This does not trigger any scan or display contacts.
+            val found = targets.count { !it.isPlaceholder }
+            return when (found) {
+                targets.size -> "适配点已识别"
+                0 -> "适配点尚未识别"
+                else -> "部分识别（$found / ${targets.size}）"
+            }
+        }
+        val rows = listOf(
+            "会话列表兼容" to status(methodSqliteWrapperRawQuery),
+            "通讯录列表" to status(methodAddressMvvmListPreprocessList),
+            "群成员与 @选择" to status(methodAtSomeoneMvvmListPreprocessList, methodSeeRoomMemberSetMemberList, methodSelectMemberUiGetMemberList),
+            "收藏" to status(methodFavoriteAdapterSetDataList),
+            "视频号点赞名单" to status(methodFinderLikeDrawerRefresh, methodFinderLikeDrawerLoadMore),
+            "群成员搜索" to status(methodFtsSearchChatroomMemberTask, methodFtsSearchCommonChatroomUserTask),
+            "朋友圈显示与红点" to status(methodSnsInfoToSnsStruct, methodSnsSyncUpdateRedDotCache),
+            "后台恢复隐藏" to when {
+                !restoreOnLeave -> "设置已关闭"
+                visibilityCallbacksRegistered && screenOffReceiverRegistered -> "后台与锁屏监听已注册"
+                visibilityCallbacksRegistered -> "仅后台监听已注册"
+                else -> "监听未注册"
+            },
+        )
+        showComposeDialog(context) {
+            AlertDialogContent(
+                title = { Text("隐藏范围自检") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("这里只检查适配点和监听状态，不代表每个页面已生效。")
+                        Text(if (temporarilyShown) "当前处于临时显示状态" else "当前未临时显示")
+                        for ((surface, result) in rows) Text("$surface：$result")
+                    }
+                },
+                dismissButton = { TextButton(onDismiss) { Text("关闭") } },
+            )
+        }
+    }
+
     override fun onClick(context: ComponentActivity) {
         val regularContacts = WeDatabaseApi.getFriends() + WeDatabaseApi.getGroups()
 
@@ -571,6 +678,7 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 title = { Text("隐藏联系人") },
                 text = {
                     var autoRejectVoipInput by remember { mutableStateOf(autoRejectVoip) }
+                    var restoreOnLeaveInput by remember { mutableStateOf(restoreOnLeave) }
                     var tripleClickTitleInput by remember { mutableStateOf(tripleClickTitle) }
 
                     SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
@@ -632,6 +740,29 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                },
+                            )
+                        }
+                        item {
+                            SwitchWidget(
+                                iconPlaceholder = false,
+                                title = "切后台或锁屏后恢复隐藏",
+                                description = "结束本次临时显示，不修改隐藏列表或定时规则",
+                                checked = restoreOnLeaveInput,
+                                onCheckedChange = {
+                                    restoreOnLeaveInput = it
+                                    restoreOnLeave = it
+                                },
+                            )
+                        }
+                        item {
+                            BaseWidget(
+                                iconPlaceholder = false,
+                                title = "隐藏范围自检",
+                                description = "查看各页面适配状态，不显示隐藏名单",
+                                onClick = { showVisibilityDiagnostics(context) },
+                                trailingContent = {
+                                    Icon(MaterialSymbols.Outlined.Chevron_right, contentDescription = null)
                                 },
                             )
                         }

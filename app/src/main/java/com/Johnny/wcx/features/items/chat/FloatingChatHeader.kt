@@ -783,11 +783,20 @@ object FloatingChatHeader : ClickableFeature(), IResolveDex {
         runOnUiThread {
             if (!isActive || !configuredEnabled) return@runOnUiThread
             val activity = getTopMostActivity() ?: return@runOnUiThread
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             runCatching {
+                // Read-only chats can have a hidden or absent footer. Only fall back to a
+                // visible layout on a chat screen, never a preloaded off-screen conversation.
                 val layout = FloatingChatFooter.findChatFooter(activity, visibleOnly = true)
                     ?.findAncestorChattingUILayout()
+                    ?: if (activity.javaClass.name.contains("Chatting")) {
+                        activity.window?.decorView.findViewWhich<ChattingUILayout> {
+                            it is ChattingUILayout && it.isAttachedToWindow && it.isShown
+                        }
+                    } else null
                 if (layout != null) {
                     ensureLayoutAttachListener(layout)
+                    if (layoutTrackers[layout]?.active != true) trackLayout(layout)
                     scheduleReconcile(layout, RECONCILE_LAYOUT)
                 } else if (activity.javaClass.name == CONV_BOX_ACTIVITY_CLASS &&
                     ConversationAggregation.folderIdFromIntent(activity.intent) != null

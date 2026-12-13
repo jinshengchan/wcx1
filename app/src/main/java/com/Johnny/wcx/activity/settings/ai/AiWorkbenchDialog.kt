@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.ui.dashboard.WcxIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -41,6 +43,7 @@ import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
@@ -58,7 +61,11 @@ internal enum class AiPage(val title: String, val icon: ImageVector? = null) {
 internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(activity) {
     var enabled by remember { mutableStateOf(AiConfig.isMasterEnabled) }
     val pages = remember { mutableStateListOf(if (enabled) AiPage.OVERVIEW else AiPage.SETTINGS) }
-    val page = pages.last()
+    val tabs = remember { AiPage.entries.filter { it.icon != null } }
+    val pager = key(enabled) { rememberPagerState(pageCount = { tabs.size }) }
+    val scope = rememberCoroutineScope()
+    // Detail routes stay on the existing stack; swipes change only the root tab.
+    val page = if (pages.size == 1 && pages.first().icon != null) tabs[pager.settledPage] else pages.last()
     var friend by remember { mutableStateOf<IWeContact?>(null) }
     var events by remember { mutableStateOf<AiProfileSummary?>(null) }
     var groupId by remember { mutableStateOf<String?>(null) }
@@ -148,36 +155,46 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
                     page == AiPage.REPLIES -> AIReplyAssistant.Replies(activity,
                         models = { navigate(AiPage.MODELS) }, friends = { navigate(AiPage.AUTO_FRIENDS) })
                     account == null -> WorkbenchStatus("等待当前微信账号的消息库就绪…")
+                    main -> HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { index ->
+                        Column(Modifier.fillMaxSize()) {
+                            when (tabs[index]) {
+                                AiPage.OVERVIEW -> AiOverviewSections(activity, account,
+                                    onFriend = { events = it; navigate(AiPage.EVENTS) },
+                                    onGroup = { selectGroup(it.groupId) })
+                                AiPage.FRIENDS -> FriendArchivePane(activity, account, null, false, ::selectFriend)
+                                AiPage.GROUPS -> GroupDigestPane(activity, account, null, ::selectGroup)
+                                AiPage.REPORTS -> AiAssistantReports(activity, account, reportSchedule)
+                                else -> Unit
+                            }
+                        }
+                    }
                     else -> key(account, page) {
                         when (page) {
-                            AiPage.OVERVIEW -> AiOverviewSections(activity, account,
-                                onFriend = { events = it; navigate(AiPage.EVENTS) },
-                                onGroup = { selectGroup(it.groupId) })
                             AiPage.EVENTS -> events?.let { profile ->
                                 AiRow(profile.overviewName(), MaterialSymbols.Outlined.Person, "查看好友档案") {
                                     selectFriend(ArchiveContact(profile.wxId, profile.nickname, profile.remark, profile.avatarUrl))
                                 }
                                 AiOverviewFriendHistory(activity, account, profile)
                             }
-                            AiPage.FRIENDS, AiPage.AUTO_FRIENDS, AiPage.FRIEND ->
+                            AiPage.AUTO_FRIENDS, AiPage.FRIEND ->
                                 FriendArchivePane(activity, account, if (page == AiPage.FRIEND) friend else null,
                                     AiPage.AUTO_FRIENDS in pages, ::selectFriend)
-                            AiPage.GROUPS, AiPage.GROUP ->
-                                GroupDigestPane(activity, account, if (page == AiPage.GROUP) groupId else null, ::selectGroup)
-                            AiPage.REPORTS -> AiAssistantReports(activity, account, reportSchedule)
+                            AiPage.GROUP -> GroupDigestPane(activity, account, groupId, ::selectGroup)
                             else -> Unit
                         }
                     }
                 }
             }
-            if (main) {
+            if (main && account != null) {
                 HorizontalDivider(color = AiTone.line)
                 Row(Modifier.fillMaxWidth().background(AiTone.panel).selectableGroup().padding(horizontal = 8.dp)) {
-                    AiPage.entries.forEach { item ->
-                        val icon = item.icon ?: return@forEach
-                        val selected = item == page
+                    tabs.forEachIndexed { index, item ->
+                        val icon = item.icon ?: return@forEachIndexed
+                        val selected = index == pager.targetPage
                         val tint = if (selected) AiTint.BLUE.ink else AiTone.hint
-                        Column(Modifier.weight(1f).selectable(selected, role = Role.Tab, onClick = { pages[0] = item })
+                        Column(Modifier.weight(1f).selectable(selected, role = Role.Tab, onClick = {
+                            scope.launch { pager.animateScrollToPage(index) }
+                        })
                             .heightIn(min = 62.dp).padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Icon(icon, null, Modifier.size(22.dp), tint)

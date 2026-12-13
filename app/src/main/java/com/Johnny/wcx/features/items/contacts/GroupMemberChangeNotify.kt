@@ -87,15 +87,24 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
     internal fun customFor(account: String, group: String) =
         WePrefs.containsKey(groupKey(account, group, "join"))
 
-    internal fun delayFor(account: String, group: String) =
-        WePrefs.getIntOrDef(groupKey(account, group, "delay"), 0).coerceIn(0, 10)
+    internal fun hasDestination(account: String, group: String): Boolean {
+        val extra = extraGroup.trim()
+        return toCurrentGroup || (extraEnabled && extra != group && GroupManagementStore.activeFor(account, extra))
+    }
 
-    internal fun setGroupTemplates(account: String, group: String, templates: List<String>?, delaySeconds: Int) {
+    internal fun delayMillisFor(account: String, group: String): Int {
+        val legacy = WePrefs.getIntOrDef(groupKey(account, group, "delay"), 0).coerceIn(0, 10)
+        return WePrefs.getIntOrDef(groupKey(account, group, "delay_ms"), legacy * 1000).coerceIn(0, 10_000)
+    }
+
+    internal fun setGroupTemplates(account: String, group: String, templates: List<String>?, delayMillis: Int) {
         listOf("join", "leave", "kick").forEachIndexed { index, kind ->
             val key = groupKey(account, group, kind)
             if (templates == null) WePrefs.remove(key) else WePrefs.putString(key, templates[index])
         }
-        WePrefs.putInt(groupKey(account, group, "delay"), if (templates == null) 0 else delaySeconds)
+        val millis = if (templates == null) 0 else delayMillis.coerceIn(0, 10_000)
+        WePrefs.putInt(groupKey(account, group, "delay_ms"), millis)
+        WePrefs.putInt(groupKey(account, group, "delay"), millis / 1000)
     }
 
     private val sendGate = Semaphore(2)
@@ -130,11 +139,13 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
 
         val talker = values.getAsString("talker") ?: return
         val account = WeApi.selfWxId
-        if (!freshGroupMessage(values) || !groupAutomationAllowed(account, talker) || !enabledFor(account, talker)) return
+        if (!freshGroupMessage(values) || !GroupManagementStore.activeFor(account, talker) || !enabledFor(account, talker)) return
 
         val event = GroupSystemMsgParser.parse(values.getAsString("content")) ?: return
         if (event.targets.isEmpty()) return
-        if (!toCurrentGroup && !(extraEnabled && extraGroup.isNotBlank())) return
+        if (!hasDestination(account, talker)) return
+        val currentAtInsert = toCurrentGroup
+        val extraAtInsert = if (extraEnabled) extraGroup.trim() else ""
 
         val msgSvrId = values.getAsLong("msgSvrId")?.takeIf { it > 0 }
             ?: values.getAsLong("msgId")?.takeIf { it > 0 }
@@ -143,12 +154,13 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
 
         val templateSnapshot = noticeTemplates(account, talker)[event.kind.ordinal]
         if (templateSnapshot.isBlank()) return
-        val delaySeconds = delayFor(account, talker)
+        val delayMillis = delayMillisFor(account, talker)
 
         currentScope.launch {
             try {
                 withTimeoutOrNull(SEND_TIMEOUT_MS) {
-                    if (delaySeconds != 0) delay(delaySeconds * 1000L)
+                    if (delayMillis != 0) delay(delayMillis.toLong())
+                    if (!GroupManagementStore.activeFor(account, talker)) return@withTimeoutOrNull
                     val groupName = runCatching { WeDatabaseApi.getDisplayName(talker) }
                         .getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -162,14 +174,17 @@ object GroupMemberChangeNotify : ClickableFeature(), WeDatabaseListenerApi.IInse
                     )
 
                     val targets = mutableListOf<String>()
-                    if (toCurrentGroup) targets += talker
+                    if (currentAtInsert && toCurrentGroup) targets += talker
                     val extra = extraGroup.trim()
-                    if (extraEnabled && extra != talker && groupAutomationAllowed(account, extra)) targets += extra
+                    if (extraEnabled && extra == extraAtInsert && extra != talker && GroupManagementStore.activeFor(account, extra)) targets += extra
 
                     for (target in targets) {
                         val ok = sendGate.withPermit {
-                            if (!isActive || !enabledFor(account, talker) || !groupAutomationAllowed(account, talker) ||
-                                !groupAutomationAllowed(account, target)) {
+                            val destinationStillEnabled = if (target == talker) toCurrentGroup
+                                else extraEnabled && extraGroup.trim() == target
+                            if (!isActive || !configuredEnabled || !destinationStillEnabled || !enabledFor(account, talker) ||
+                                !GroupManagementStore.activeFor(account, talker) || !GroupManagementStore.activeFor(account, target) ||
+                                noticeTemplates(account, talker)[event.kind.ordinal] != templateSnapshot) {
                                 null
                             } else WeMessageApi.sendText(target, text)
                         } ?: continue

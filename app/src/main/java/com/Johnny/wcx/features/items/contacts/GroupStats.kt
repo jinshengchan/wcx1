@@ -38,7 +38,9 @@ internal object GroupStats {
         }.trimEnd()
     }
 
-    fun invites(account: String, group: String, days: Int): String {
+    fun inviteTop(account: String, group: String, days: Int) = invites(account, group, days, topOnly = true)
+
+    fun invites(account: String, group: String, days: Int, topOnly: Boolean = false): String {
         val end = System.currentTimeMillis() / 1000 + 1
         val system = WeDatabaseApi.getMessagesBetween(group, end - days * 86_400L, end,
             typeCodes = setOf(MessageType.SYSTEM.code), limit = LIMIT, newestFirst = true, account = account)
@@ -53,6 +55,12 @@ internal object GroupStats {
             invites.getOrPut(inviter) { mutableListOf() }.addAll(event.targets)
         }
         if (invites.isEmpty()) return "近 $days 天未找到含邀请人的入群消息"
+        if (topOnly) {
+            val best = invites.values.maxOf { it.size }
+            val leaders = invites.filterValues { it.size == best }.keys
+            val note = if (system.size == LIMIT) "（仅统计最近 $LIMIT 条系统消息）" else ""
+            return "${leaders.joinToString("、")} · $best 人次$note"
+        }
         return buildString {
             appendLine("近 $days 天邀请排行 · 来自本机保存的群系统消息")
             if (system.size == LIMIT) appendLine("结果包含最近 $LIMIT 条群系统消息")

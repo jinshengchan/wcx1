@@ -1,15 +1,21 @@
 package com.Johnny.wcx.features.items.payment.stats
 
+import androidx.room.withTransaction
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.preferences.WePrefs
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.fs.KnownPaths
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Locale
 import kotlin.io.path.createDirectories
@@ -69,69 +75,101 @@ object RedPacketStatsManager {
         }
     }
 
-    /** 统计汇总：累计/今日/本周/平均金额。 */
-    data class Summary(
-        val totalCount: Long = 0L,
-        val totalAmount: Double = 0.0,
-        val todayCount: Long = 0L,
-        val todayAmount: Double = 0.0,
-        val weekAmount: Double = 0.0,
-        val avgAmount: Double = 0.0,
-        val totalMissedCount: Long = 0L,
-        val todayMissedCount: Long = 0L,
-    )
+    internal data class Report(
+        val accountId: String,
+        val period: PacketPeriod,
+        val zone: ZoneId,
+        val total: RedPacketAgg,
+        val today: RedPacketAgg?,
+        val week: RedPacketAgg?,
+        val years: List<Int>,
+        val months: Map<Int, RedPacketAgg>,
+        val records: List<RedPacketRecordEntity>,
+    ) {
+        val size get() = total.count + total.missedCount
+    }
 
-    suspend fun loadSummary(): Summary = withContext(Dispatchers.IO) {
-        runCatching {
-            val now = System.currentTimeMillis()
-            val db = RedPacketStatsDatabase.get(HostInfo.application)
-            val total = db.dao().totalStats()
-            val today = db.dao().sinceStats(dayStartMillis(now))
-            val week = db.dao().sinceStats(weekStartMillis(now))
-            Summary(
-                totalCount = total.count,
-                totalAmount = total.total,
-                todayCount = today.count,
-                todayAmount = today.total,
-                weekAmount = week.total,
-                avgAmount = if (total.count > 0) total.total / total.count else 0.0,
-                totalMissedCount = total.missedCount,
-                todayMissedCount = today.missedCount,
+    // 账号来源与原有写入端一致。主开关关闭或账号未就绪时，绝不退回整库查询。
+    private fun currentAccount(): String? = if (isEnabled()) {
+        runCatching { WeApi.selfWxId }.getOrNull()?.takeIf { it.isNotBlank() }
+    } else null
+
+    private fun Report.isCurrent() = currentAccount() == accountId && zone == ZoneId.systemDefault()
+
+    /** 设置卡片只查聚合值。详情页的范围、汇总、明细在同一数据库快照中读取。 */
+    internal suspend fun loadReport(period: PacketPeriod, preview: Boolean): Report? = withContext(Dispatchers.IO) {
+        val account = currentAccount() ?: return@withContext null
+        val zone = ZoneId.systemDefault()
+        val date = LocalDate.now(zone)
+        val window = period.window(zone)
+        val db = RedPacketStatsDatabase.get(HostInfo.application)
+        db.withTransaction {
+            val dao = db.dao()
+            suspend fun stats(range: PacketWindow) = dao.stats(account, range.start, range.end)
+            val firstYear = if (preview) null else dao.firstTimestamp(account)?.let {
+                Instant.ofEpochMilli(it).atZone(zone).year.coerceIn(1970, date.year)
+            }
+            val year = period.year
+            val months = if (year == null || preview) emptyMap() else {
+                val fullYear = PacketPeriod(year).window(zone)
+                monthlyStats(dao.amounts(account, fullYear.start, fullYear.end), zone)
+            }
+            Report(
+                accountId = account,
+                period = period,
+                zone = zone,
+                total = stats(window),
+                today = if (year == null) stats(PacketWindow.today(date, zone)) else null,
+                week = if (year == null) stats(PacketWindow.week(date, zone)) else null,
+                years = if (preview) emptyList() else
+                    (date.year downTo minOf(firstYear ?: date.year, year ?: date.year)).toList(),
+                months = months,
+                records = if (preview) emptyList() else dao.records(account, window.start, window.end, RECENT_LIMIT),
             )
-        }.onFailure { WeLogger.e(TAG, "failed to load stats summary", it) }
-            .getOrDefault(Summary())
+        }.takeIf { it.isCurrent() }
     }
 
-    suspend fun loadRecentRecords(): List<RedPacketRecordEntity> = withContext(Dispatchers.IO) {
-        runCatching {
-            RedPacketStatsDatabase.get(HostInfo.application).dao().recentRecords(RECENT_LIMIT)
-        }.onFailure { WeLogger.e(TAG, "failed to load recent records", it) }
-            .getOrDefault(emptyList())
-    }
-
-    suspend fun clearAll(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            RedPacketStatsDatabase.get(HostInfo.application).dao().clearAll()
-            true
-        }.onFailure { WeLogger.e(TAG, "failed to clear red packet records", it) }
-            .getOrDefault(false)
+    internal suspend fun clear(report: Report): Boolean = withContext(Dispatchers.IO) {
+        if (!report.isCurrent()) return@withContext false
+        try {
+            val db = RedPacketStatsDatabase.get(HostInfo.application)
+            val range = report.period.window(report.zone)
+            db.withTransaction {
+                val dao = db.dao()
+                // 确认框弹出后若统计有变，刷新再确认，不把新收到的记录一并清掉。
+                if (dao.stats(report.accountId, range.start, range.end) != report.total || !report.isCurrent()) {
+                    return@withTransaction false
+                }
+                check(dao.clear(report.accountId, range.start, range.end).toLong() == report.size)
+                true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WeLogger.e(TAG, "failed to clear red packet records", e)
+            false
+        }
     }
 
     data class ExportResult(val success: Boolean, val message: String)
 
-    /**
-     * 导出全部记录为文本，写入模块数据目录（应用私有路径，无需存储权限）。
-     * 捕获 IOException / SecurityException，不崩溃。
-     */
-    suspend fun exportText(): ExportResult = withContext(Dispatchers.IO) {
+    /** 导出当前账号所选时段的完整明细（不受 200 笔列表上限影响）。 */
+    internal suspend fun exportText(report: Report): ExportResult = withContext(Dispatchers.IO) {
+        val changed = ExportResult(false, "账号、统计开关或时区已改变，请刷新重试")
+        if (!report.isCurrent()) return@withContext changed
         try {
             val db = RedPacketStatsDatabase.get(HostInfo.application)
-            val records = db.dao().allRecords()
-            val total = db.dao().totalStats()
+            val range = report.period.window(report.zone)
+            val (records, total) = db.withTransaction {
+                val dao = db.dao()
+                dao.records(report.accountId, range.start, range.end, -1) to
+                    dao.stats(report.accountId, range.start, range.end)
+            }
             val now = System.currentTimeMillis()
 
             val text = buildString {
                 appendLine("抢红包金额统计导出")
+                appendLine("范围：当前账号 · ${report.period.label}")
                 appendLine("导出时间：${formatTime(now)}")
                 appendLine("累计：${total.count} 笔，总额 ¥${formatMoney(total.total)}")
                 appendLine("未抢到：${total.missedCount} 笔")
@@ -159,10 +197,13 @@ object RedPacketStatsManager {
                 .onFailure { WeLogger.e(TAG, "failed to create export directory", it) }
                 .getOrNull() ?: return@withContext ExportResult(false, "创建导出目录失败")
 
-            val fileName = "red_packet_stats_export_${formatFileStamp(now)}.txt"
+            val fileName = "red_packet_stats_export_${formatFileStamp(now)}_${now % 1000}.txt"
+            if (!report.isCurrent()) return@withContext changed
             val targetFile = targetDir / fileName
             targetFile.writeText(text, Charsets.UTF_8)
             ExportResult(true, targetFile.toString())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             WeLogger.e(TAG, "failed to export red packet stats (IOException)", e)
             ExportResult(false, "导出失败：${e.message.orEmpty()}")
@@ -173,33 +214,6 @@ object RedPacketStatsManager {
             WeLogger.e(TAG, "failed to export red packet stats", e)
             ExportResult(false, "导出失败：${e.message.orEmpty()}")
         }
-    }
-
-    /** 今日 00:00:00.000 的时间戳。 */
-    private fun dayStartMillis(now: Long): Long {
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return calendar.timeInMillis
-    }
-
-    /** 本周一 00:00:00.000 的时间戳（周一为一周起始，符合国内习惯）。 */
-    private fun weekStartMillis(now: Long): Long {
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            // DAY_OF_WEEK: SUNDAY=1 ... SATURDAY=7；换算为距本周一的天数
-            val daysSinceMonday = (get(Calendar.DAY_OF_WEEK) + 5) % 7
-            add(Calendar.DAY_OF_MONTH, -daysSinceMonday)
-        }
-        return calendar.timeInMillis
     }
 
     private fun formatMoney(value: Double): String = String.format(Locale.US, "%.2f", value)

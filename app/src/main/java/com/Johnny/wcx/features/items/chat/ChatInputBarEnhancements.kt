@@ -21,7 +21,7 @@ import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
-import com.Johnny.wcx.features.api.core.WeMessageApi
+import com.Johnny.wcx.features.items.chat_input_bar_menu.SendCardMessage
 import com.Johnny.wcx.features.api.net.WePacketHelper
 import com.Johnny.wcx.features.api.ui.WeCurrentConversationApi
 import com.Johnny.wcx.features.core.Feature
@@ -80,21 +80,7 @@ object ChatInputBarEnhancements : SwitchFeature(), IResolveDex {
                                 label = "发送卡片消息"
                             ) {
                                 onDismiss()
-                                val currentConv = WeCurrentConversationApi.value
-                                val content = chatFooter.lastText
-
-                                if (content.isEmpty()) {
-                                    showToast("输入内容为空!")
-                                    return@ActionItem
-                                }
-
-                                val isSuccess = WeMessageApi.sendXmlAppMsg(currentConv, content)
-                                if (!isSuccess) {
-                                    showToast("发送卡片消息失败, 请检查格式")
-                                    return@ActionItem
-                                }
-
-                                chatFooter.lastText = ""
+                                SendCardMessage.openComposer(context, chatFooter)
                             }
                         }
 

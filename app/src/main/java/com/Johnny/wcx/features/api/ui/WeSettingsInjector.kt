@@ -228,7 +228,8 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     private fun injectLegacy() {
         val clsSettingsUi = "${PackageNames.WECHAT}.plugin.setting.ui.setting.SettingsUI"
             .toClassOrNull() ?: run {
-            WeLogger.w(TAG, "legacy settings class not found, skipping")
+            // 新设置页已取代旧入口时属于正常情况；真正的注入失败及现代入口缺失仍保留警告。
+            WeLogger.d(TAG, "legacy settings class not found, skipping")
             return
         }
 

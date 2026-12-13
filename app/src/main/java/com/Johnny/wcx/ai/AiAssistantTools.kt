@@ -40,6 +40,13 @@ internal enum class AiTool(
     MOMENTS_COMMENT("朋友圈帮我评论", "针对这条朋友圈写三条短评论。"),
     WORK_PROGRESS("更新工作群进度", "从记录梳理任务目标、负责人、进展和阻塞，仅在有明确依据时给出完成比例。"),
     DAILY_REPORT("每日总结", "总结当天的交流、已完成事项、下一步与未处理任务。"),
+    CHAT_TODAY("本会话今日总结", "仅根据本会话今天的材料，简述进展、结论和待办；不列出联系人标识。");
+
+    /** Never turn a multiple-conversation report or a private profile into a chat draft. */
+    val allowsDraft: Boolean get() = when (this) {
+        CHAT_TODAY, CHAT_SUMMARY, TODO, REPLY, Q_AND_A, ANNOUNCEMENT, MINUTES, POLISH, LONG_TEXT, IMAGE -> true
+        else -> false
+    }
 }
 
 internal object AiAssistantTools {
@@ -121,6 +128,10 @@ internal object AiAssistantTools {
         val context = when (tool) {
             AiTool.MOMENTS_COPY, AiTool.ANNOUNCEMENT -> input
             AiTool.UNREAD -> multiConversation(account, dayStart(today.minusDays(7)), unreadOnly = true, waiting = false)
+            AiTool.CHAT_TODAY -> render(
+                messages(account, requireNotNull(talker), dayStart(today), 200,
+                    minOf(nowEnd(), dayStart(today.plusDays(1)))).asReversed(),
+            )
             AiTool.TODAY -> multiConversation(account, dayStart(today), unreadOnly = false, waiting = false)
             AiTool.DAILY_REPORT -> {
                 val date = reportDate ?: today

@@ -23,6 +23,14 @@ import java.util.Locale
  */
 internal object GroupDigestPrompts {
 
+    /** Allow the user to focus a group without replacing anonymisation or the structured response contract. */
+    fun focused(base: String, focus: String): String {
+        val preference = focus.trim().take(500)
+        return if (preference.isEmpty()) base else
+            base + "\n本群摘要偏好（只影响关注重点）：" + preference +
+                "\n仍须遵守匿名、只依据材料和指定 JSON 格式的要求。"
+    }
+
     fun system(): String = """
         你负责把一个微信群一段时间的聊天记录整理成摘要。
 

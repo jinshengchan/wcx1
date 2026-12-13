@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.net.toUri
 import dev.ujhhgtg.reflekt.utils.createInstance
+import com.Johnny.wcx.activity.RedPacketStatsPreview
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexClass
 import com.Johnny.wcx.dexkit.dsl.dexMethod
@@ -483,6 +484,7 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
     }
 
     override fun onClick(context: ComponentActivity) {
+        val hostActivity = context
         showComposeDialog(context) {
             var notification by remember { mutableStateOf(packetNotif) }
             var self by remember { mutableStateOf(packetSelf) }
@@ -517,6 +519,7 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
                 title = { Text("自动抢红包") },
                 text = {
                     DefaultColumn(Modifier.verticalScroll(rememberScrollState())) {
+                        RedPacketStatsPreview(hostActivity)
                         ListItem(
                             modifier = Modifier.clickable { RedPacketSettings.showTemplatesDialog(context) },
                             headlineContent = { Text("红包规则模板") },

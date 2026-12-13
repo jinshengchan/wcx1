@@ -266,28 +266,31 @@ object AutoLikeMoments : AutoMomentsBase(),
 
     private fun scanCachedTargetMoments() {
         if (momentsUseWhitelist && momentsWhitelist.isEmpty()) return
+        val account = WeApi.selfWxId.takeIf { it.isNotBlank() } ?: return
         thread(name = "ScanMomentsToAutoLikeThread") {
+            if (!isActive || currentMode != MODE_ALL_LOADED || WeApi.selfWxId != account) return@thread
             WeLogger.d(TAG, "scanCachedTargetMoments: scanning (useWhitelist=$momentsUseWhitelist)")
             val snsIds = runCatching {
-                queryCachedTargetSnsIds()
+                queryCachedTargetSnsIds(account)
             }.onFailure {
                 WeLogger.w(TAG, "failed to query cached target moments", it)
             }.getOrDefault(emptyList())
 
             WeLogger.d(TAG, "scanCachedTargetMoments: found ${snsIds.size} cached moments")
             for (snsId in snsIds) {
+                if (!isActive || currentMode != MODE_ALL_LOADED || WeApi.selfWxId != account) break
                 val snsInfo = WeMomentsApi.getSnsInfoBySnsId(snsId) ?: run {
                     WeLogger.w(TAG, "scanCachedTargetMoments: failed to get snsInfo for snsId=$snsId")
                     continue
                 }
                 WeLogger.d(TAG, "scanCachedTargetMoments: processing snsId=$snsId")
-                processSnsInfo(snsInfo, "cached")
+                processSnsInfo(snsInfo, "cached", account)
             }
         }
     }
 
-    private fun queryCachedTargetSnsIds(): List<Long> {
-        if (!WeDatabaseApi.isReady) return emptyList()
+    private fun queryCachedTargetSnsIds(account: String): List<Long> {
+        if (WeDatabaseApi.currentAiAccount() != account) return emptyList()
 
         val likePredicate = if (currentAction == ACTION_UNLIKE) {
             "IFNULL(likeFlag, 0) != 0"
@@ -320,22 +323,25 @@ object AutoLikeMoments : AutoMomentsBase(),
             ORDER BY createTime DESC
         """.trimIndent()
 
-        WeLogger.d(TAG, "queryCachedTargetSnsIds: sql=$sql, args=${args.joinToString(",")}")
-
-        val result = mutableListOf<Long>()
-        WeDatabaseApi.rawQuery(sql, args).use { cursor ->
-            WeLogger.d(TAG, "queryCachedTargetSnsIds: cursor count=${cursor.count}")
-            while (cursor.moveToNext()) {
-                val snsId = cursor.getLong(0)
-                WeLogger.d(TAG, "queryCachedTargetSnsIds: found snsId=$snsId")
-                result += snsId
-            }
+        WeMomentsApi.readMomentCacheIds(account, sql, args.map { it.toString() }.toTypedArray())?.let { ids ->
+            return ids.takeIf { WeDatabaseApi.currentAiAccount() == account }.orEmpty()
         }
-        WeLogger.d(TAG, "queryCachedTargetSnsIds: returning ${result.size} results")
-        return result
+        // Older hosts may keep the table in the message DB. Don't issue a query there until
+        // both its ownership and the table are checked.
+        if (WeDatabaseApi.currentAiAccount() != account) return emptyList()
+        val messageDb = WeDatabaseApi.db
+        val hasTable = messageDb.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", arrayOf<Any>("SnsInfo"),
+        ).use { it.moveToFirst() }
+        if (!hasTable) return emptyList()
+        val result = messageDb.rawQuery(sql, args).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getLong(0)) }
+        }
+        return result.takeIf { WeDatabaseApi.currentAiAccount() == account && WeDatabaseApi.db === messageDb }.orEmpty()
     }
 
-    private fun processSnsInfo(snsInfo: Any, source: String) {
+    private fun processSnsInfo(snsInfo: Any, source: String, expectedAccount: String = WeApi.selfWxId) {
+        if (!isActive || expectedAccount.isBlank() || WeApi.selfWxId != expectedAccount) return
         val owner = WeMomentsApi.getOwnerWxId(snsInfo)?.trim().orEmpty()
         WeLogger.d(TAG, "processSnsInfo: source=$source, owner=$owner, isTarget=${isTarget(owner)}")
         if (!isTarget(owner)) return
@@ -373,7 +379,10 @@ object AutoLikeMoments : AutoMomentsBase(),
 
         val result = sendWithDelay {
             val latestOwner = WeMomentsApi.getOwnerWxId(snsInfo)?.trim().orEmpty()
-            if (!isTarget(latestOwner) || latestOwner == WeApi.selfWxId) {
+            if (!isActive || WeApi.selfWxId != expectedAccount || currentAction != action ||
+                (source == "cached" && currentMode != MODE_ALL_LOADED) ||
+                !isTarget(latestOwner) || latestOwner == expectedAccount
+            ) {
                 WeMomentsApi.ActionResult(success = true, sent = false, message = "target skipped")
             } else if (WeMomentsApi.isDeleted(snsInfo)) {
                 WeMomentsApi.ActionResult(success = true, sent = false, message = "deleted/recalled")

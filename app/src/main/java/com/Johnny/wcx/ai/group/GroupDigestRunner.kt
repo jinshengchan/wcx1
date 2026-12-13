@@ -184,15 +184,16 @@ object GroupDigestRunner {
         toSec: Long,
     ): GroupDigestPrompts.Parsed? {
         val name = config.name
+        fun focused(base: String) = GroupDigestPrompts.focused(base, config.summaryFocus)
         if (chunks.size == 1) {
-            val raw = call(key, binding, GroupDigestPrompts.system(),
+            val raw = call(key, binding, focused(GroupDigestPrompts.system()),
                 GroupDigestPrompts.user(name, fromSec, toSec, GroupTranscript.transcript(chunks.single()), config.workGroup))
             return raw?.let(::parseFinal)
         }
 
         val parts = mutableListOf<String>()
         for (lines in chunks) {
-            val raw = call(key, binding, GroupDigestPrompts.sliceSystem(), GroupDigestPrompts.sliceUser(
+            val raw = call(key, binding, focused(GroupDigestPrompts.sliceSystem()), GroupDigestPrompts.sliceUser(
                 name, lines.first().atSec, lines.last().atSec + 1, GroupTranscript.transcript(lines), config.workGroup,
             )) ?: return null
             val part = GroupDigestPrompts.parse(raw) ?: return null
@@ -208,7 +209,7 @@ object GroupDigestRunner {
             }
         }
         if (parts.isEmpty()) return GroupDigestPrompts.Parsed(false, "", emptyList(), emptyList())
-        val merged = call(key, binding, GroupDigestPrompts.mergeSystem(),
+        val merged = call(key, binding, focused(GroupDigestPrompts.mergeSystem()),
             GroupDigestPrompts.mergeUser(name, fromSec, toSec, parts, config.workGroup)) ?: return null
         return parseFinal(merged)
     }
@@ -259,7 +260,7 @@ object GroupDigestRunner {
     }
 
     private fun GroupDigestConfig.matchesRun(original: GroupDigestConfig, manual: Boolean): Boolean =
-        recordId == original.recordId && (manual || revision == original.revision)
+        recordId == original.recordId && summaryFocus == original.summaryFocus && (manual || revision == original.revision)
 
     private suspend fun markEmpty(key: GroupKey, config: GroupDigestConfig, manual: Boolean, reason: String) {
         update(key, config, manual) { it.copy(lastStatus = GroupDigestStatus.EMPTY, lastError = reason) }

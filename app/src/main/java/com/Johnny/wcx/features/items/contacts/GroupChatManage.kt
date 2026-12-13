@@ -69,6 +69,9 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
     internal fun permitted(account: String, group: String) =
         isActive && configuredEnabled && groupAutomationAllowed(account, group)
 
+    internal fun mayProcess(account: String, group: String) =
+        isActive && configuredEnabled && GroupManagementStore.activeFor(account, group)
+
     private fun groupOf(activity: Activity): String? {
         if (!ChatroomInfoUI::class.java.isInstance(activity)) return null
         val intent = activity.intent ?: return null
@@ -99,9 +102,11 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
         if (GroupSystemMsgParser.isSystemMessage(values.getAsInteger("type") ?: return true)) return true
         val group = values.getAsString("talker") ?: return true
         val account = WeApi.selfWxId
-        if (!group.isGroupChatWxId || !permitted(account, group) || !GroupManagementStore.effective(account, group).adEnabled) return true
+        if (!group.isGroupChatWxId || !mayProcess(account, group)) return true
+        val rules = GroupManagementStore.effective(account, group)
+        if (!rules.adEnabled) return true
         val sender = groupSender(values.getAsString("content").orEmpty())?.first ?: return true
-        return sender == account || !GroupAdKick.isBlocked(account, group, sender)
+        return sender == account || sender in rules.exemptMembers || !GroupAdKick.isBlocked(account, group, sender)
     }
 
     override fun onInsert(table: String, values: ContentValues) {
@@ -109,13 +114,13 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
         val currentScope = scope ?: return
         val group = values.getAsString("talker")?.takeIf { it.isGroupChatWxId } ?: return
         val account = WeApi.selfWxId
-        if (!freshGroupMessage(values) || !permitted(account, group)) return
+        if (!freshGroupMessage(values) || !mayProcess(account, group)) return
         val rules = GroupManagementStore.effective(account, group)
         if (!rules.checkIn && !rules.adEnabled) return
         val type = values.getAsInteger("type") ?: return
         if (GroupSystemMsgParser.isSystemMessage(type)) return
         val (sender, body) = groupSender(values.getAsString("content").orEmpty()) ?: return
-        if (sender == account || (rules.adEnabled && GroupAdKick.isBlocked(account, group, sender))) return
+        if (sender == account || (rules.adEnabled && sender !in rules.exemptMembers && GroupAdKick.isBlocked(account, group, sender))) return
         val serverId = values.getAsLong("msgSvrId")?.takeIf { it > 0 } ?: return
         synchronized(handled) {
             val key = "$account|$group|$serverId"
@@ -157,6 +162,11 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                     SingleContactSelector(title = "选择群聊", contacts = groups, initialSelectedWxId = null, onDismiss = back,
                         onConfirm = { group = it; back() })
                 }
+                "pause" -> ManagementPausePage(account, back)
+                "check" -> ManagementCheckPage(account, target, back)
+                "history" -> ManagementHistoryPage(account, target, back)
+                "export" -> if (target != null) MemberExportPage(account, target, back)
+                "tops" -> InviteOverviewPage(account, back)
                 "rules" -> RulesEditor(account, target, back)
                 "keyword" -> if (target != null) KeywordEditor(account, target, back)
                 "notice" -> if (target != null) NoticeEditor(account, target, back)
@@ -167,9 +177,14 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                         DefaultColumn(scrollable = true) {
                             if (target == null) {
                                 ManagementRow("全局广告与签到规则", "应用于采用全局规则的群聊") { page = "rules" }
-                                ManagementRow("选择群聊") { page = "pick" }
+                                ManagementRow("选择群聊", "单独配置、统计或导出成员") { page = "pick" }
+                                ManagementRow("批量暂停与恢复", "只调整所选群，不改原规则") { page = "pause" }
+                                ManagementRow("配置体检", "检查开关、规则与群权限") { page = "check" }
+                                ManagementRow("查看处理记录", "仅限当前账号 · 最近 300 条") { page = "history" }
+                                ManagementRow("各群邀请榜首") { page = "tops" }
                                 if (host is ComponentActivity) {
                                     ManagementRow("进退群提醒设置") { onDismiss(); GroupMemberChangeNotify.onClick(host) }
+                                    ManagementRow("入群欢迎语设置") { onDismiss(); GroupWelcomeMessage.onClick(host) }
                                     ManagementRow("关键词踢人设置") { onDismiss(); KeywordKickMember.onClick(host) }
                                 }
                             } else {
@@ -180,9 +195,15 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                                     }
                                 }
                                 Text(name)
+                                if (target in GroupManagementStore.pausedGroups(account)) {
+                                    ManagementRow("本群自动管理已暂停", "点此调整暂停名单") { page = "pause" }
+                                }
                                 ManagementRow("本群广告与签到规则") { page = "rules" }
                                 ManagementRow("本群进退群提醒") { page = "notice" }
                                 ManagementRow("本群关键词踢人") { page = "keyword" }
+                                ManagementRow("本群配置体检") { page = "check" }
+                                ManagementRow("本群处理记录") { page = "history" }
+                                ManagementRow("导出本群成员", "CSV · 仅群主或管理员可用") { page = "export" }
                                 ManagementRow("本月签到统计") { page = "checkin" }
                                 ManagementRow("群活跃统计") { page = "activity" }
                                 ManagementRow("群邀请排行") { page = "invite" }
@@ -204,6 +225,17 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
             mutableStateOf(saved ?: GroupManagementStore.load(account, null) ?: GroupManagementRules())
         }
         var warningText by remember { mutableStateOf(rules.warnings.toString()) }
+        var resetText by remember { mutableStateOf(rules.warningResetHours.toString()) }
+        var lengthText by remember { mutableStateOf(rules.longMessageLimit.toString()) }
+        var burstText by remember { mutableStateOf(rules.burstCount.toString()) }
+        var secondsText by remember { mutableStateOf(rules.burstSeconds.toString()) }
+        var pickingExempt by remember { mutableStateOf(false) }
+        if (pickingExempt) {
+            AdExemptSelector(account, group, rules.exemptMembers, { pickingExempt = false }) {
+                rules = rules.copy(exemptMembers = it)
+            }
+            return
+        }
         AlertDialogContent(
             title = { Text(if (group == null) "全局群规则" else "本群规则") },
             text = {
@@ -224,6 +256,19 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                                     rules = rules.copy(adTypes = if (enabled) rules.adTypes + type else rules.adTypes - type)
                                 }
                             }
+                            if (GroupAdType.LONG_MESSAGE in rules.adTypes) {
+                                ManagementField("超长消息阈值（1–20000 字）", lengthText) {
+                                    lengthText = it.filter(Char::isDigit).take(5)
+                                }
+                            }
+                            if (GroupAdType.FLOOD in rules.adTypes) {
+                                ManagementField("刷屏时间窗口（1–600 秒）", secondsText) {
+                                    secondsText = it.filter(Char::isDigit).take(3)
+                                }
+                                ManagementField("窗口内消息数（2–50）", burstText) {
+                                    burstText = it.filter(Char::isDigit).take(2)
+                                }
+                            }
                             GroupAdAction.entries.forEach { action ->
                                 ManagementRow(action.title, if (rules.adAction == action) "已选" else null) {
                                     rules = rules.copy(adAction = action)
@@ -233,6 +278,17 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                                 ManagementField("处置所需警告次数（1–20）", warningText) {
                                     warningText = it.filter(Char::isDigit).take(2)
                                 }
+                                ManagementField("警告重置间隔（1–720 小时）", resetText) {
+                                    resetText = it.filter(Char::isDigit).take(3)
+                                }
+                                Text("警告次数仅在本次微信运行期间累计。")
+                            }
+                            if (rules.adAction != GroupAdAction.REMOVE && rules.adAction != GroupAdAction.BLOCK) {
+                                ManagementField("警告文案", rules.warningTemplate) { rules = rules.copy(warningTemplate = it.take(500)) }
+                                Text("%name% 昵称 · %kind% 类型 · %progress% 进度 · %count% 次数 · %limit% 上限")
+                            }
+                            ManagementRow("豁免成员 · ${rules.exemptMembers.size} 人", "不受广告清理和已有广告屏蔽影响") {
+                                pickingExempt = true
                             }
                             ManagementField("广告关键词（逗号分隔）", rules.adWords) { rules = rules.copy(adWords = it) }
                             ManagementField("放行词（逗号分隔）", rules.allowWords) { rules = rules.copy(allowWords = it) }
@@ -249,8 +305,15 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                 }
             },
             confirmButton = { Button(onClick = {
-                if (WeApi.selfWxId == account) {
-                    val updated = rules.copy(warnings = warningText.toIntOrNull()?.coerceIn(1, 20) ?: rules.warnings)
+                if (WeApi.selfWxId == account && (group == null || groupAutomationAllowed(account, group))) {
+                    val updated = rules.copy(
+                        warnings = warningText.toIntOrNull()?.coerceIn(1, 20) ?: rules.warnings,
+                        warningResetHours = resetText.toIntOrNull()?.coerceIn(1, 720) ?: rules.warningResetHours,
+                        longMessageLimit = lengthText.toIntOrNull()?.coerceIn(1, 20_000) ?: rules.longMessageLimit,
+                        burstSeconds = secondsText.toIntOrNull()?.coerceIn(1, 600) ?: rules.burstSeconds,
+                        burstCount = burstText.toIntOrNull()?.coerceIn(2, 50) ?: rules.burstCount,
+                        warningTemplate = rules.warningTemplate.ifBlank { GroupManagementRules().warningTemplate },
+                    )
                     GroupManagementStore.save(account, group, updated.takeIf { custom })
                 }
                 back()
@@ -289,7 +352,7 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
         var join by remember { mutableStateOf(templates[0]) }
         var leave by remember { mutableStateOf(templates[1]) }
         var kick by remember { mutableStateOf(templates[2]) }
-        var delay by remember { mutableStateOf(GroupMemberChangeNotify.delayFor(account, group).toString()) }
+        var delay by remember { mutableStateOf(GroupMemberChangeNotify.delayMillisFor(account, group).toString()) }
         AlertDialogContent(
             title = { Text("本群进退群提醒") },
             text = { DefaultColumn(scrollable = true) {
@@ -300,7 +363,8 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                     ManagementField("入群提醒", join) { join = it }
                     ManagementField("退群提醒", leave) { leave = it }
                     ManagementField("被移出提醒", kick) { kick = it }
-                    ManagementField("延迟秒数（0–10）", delay) { delay = it.filter(Char::isDigit).take(2) }
+                    ManagementField("提醒延迟（0–10000 毫秒）", delay) { delay = it.filter(Char::isDigit).take(5) }
+                    Text("1000 毫秒 = 1 秒；某类文案留空即关闭该类提醒。")
                     Text("{nickname} 成员 · {group} 群名 · {operator} 邀请人或操作者")
                 }
             } },
@@ -308,7 +372,7 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
                 if (groupAutomationAllowed(account, group)) {
                     GroupMemberChangeNotify.setGroupEnabled(account, group, enabled)
                     GroupMemberChangeNotify.setGroupTemplates(account, group, listOf(join, leave, kick).takeIf { custom },
-                        delay.toIntOrNull()?.coerceIn(0, 10) ?: 0)
+                        delay.toIntOrNull()?.coerceIn(0, 10_000) ?: 0)
                 }
                 back()
             }) { Text("保存") } },
@@ -352,13 +416,13 @@ object GroupChatManage : ClickableFeature(), WeContactPrefsScreenApi.IContactInf
 }
 
 @Composable
-private fun ManagementRow(label: String, summary: String? = null, onClick: () -> Unit) {
+internal fun ManagementRow(label: String, summary: String? = null, onClick: () -> Unit) {
     ListItem(modifier = Modifier.clickable(onClick = onClick), headlineContent = { Text(label) },
         supportingContent = if (summary == null) null else { { Text(summary) } })
 }
 
 @Composable
-private fun ManagementSwitch(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+internal fun ManagementSwitch(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
     ListItem(modifier = Modifier.clickable { onToggle(!checked) }, headlineContent = { Text(label) },
         trailingContent = { Switch(checked = checked, onCheckedChange = null) })
 }

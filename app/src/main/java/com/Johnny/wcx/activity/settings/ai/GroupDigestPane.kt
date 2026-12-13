@@ -323,6 +323,37 @@ private fun ColumnScope.GroupDigestDetail(
                             }
                         }
                     }
+                    HorizontalDivider(color = AiTone.line)
+                    var focus by remember(account, id, saved.recordId, saved.summaryFocus) { mutableStateOf(saved.summaryFocus) }
+                    OutlinedTextField(focus, { focus = it.take(500) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("本群摘要重点（可选）") }, minLines = 2, maxLines = 5,
+                        placeholder = { Text("例如：只关注上线时间、负责人和未解决的问题") })
+                    AiHint("手动和定时摘要都会将此偏好一并发送至群摘要模型。留空使用默认规则。")
+                    Row {
+                        TextButton(enabled = idle && focus.isNotEmpty(), onClick = { focus = "" }) { Text("清空") }
+                        TextButton(enabled = idle && focus.trim() != saved.summaryFocus, onClick = {
+                            val requested = focus.trim()
+                            saving = true
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        GroupDigestStore.update(id, account) { current ->
+                                            if (current.recordId != saved.recordId || current.summaryFocus != saved.summaryFocus ||
+                                                GroupDigestRunner.isRunning(id, account)) current
+                                            else current.copy(summaryFocus = requested)
+                                        }
+                                    }
+                                    message = if (result?.recordId == saved.recordId && result.summaryFocus == requested) {
+                                        config = result
+                                        "已保存本群摘要重点"
+                                    } else "群设置或运行状态已变化，请稍后再试。"
+                                } finally {
+                                    saving = false
+                                    revision++
+                                }
+                            }
+                        }) { Text("保存重点") }
+                    }
                     AiWorkGroupSettings(context, account, saved)
                     TextButton(enabled = !saving, onClick = ::removeGroup) { Text("移除群聊") }
                 }

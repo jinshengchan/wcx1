@@ -709,21 +709,33 @@ object WeMessageApi : ApiFeature(), IResolveDex {
 
     fun revokeMsg(msgInfo: MessageInfo): Boolean {
         return try {
-            WeLogger.i(TAG, "revoking message: msgSvrId=${msgInfo.serverId}")
+            // Reject unknown flags and local placeholders before constructing a network request.
+            if (msgInfo.isSend != 1 || msgInfo.serverId == 0L || msgInfo.talker.isBlank()) return false
             val netScene = ctorNetSceneRevokeMsg.newInstance(msgInfo.instance, "你撤回了一条消息", "")
-            WeNetSceneApi.sendNetScene(netScene)
-            true
+            WeNetSceneApi.enqueueNetScene(netScene)
         } catch (e: Exception) {
             WeLogger.e(TAG, "revokeMsg failed", e); false
         }
     }
 
     fun revokeMsgByMsgId(msgId: Long): Boolean {
-        return revokeMsg(MessageInfo(getMsgInfoInstanceByMsgSvrId(getMsgSvrIdByMsgId(msgId) ?: return false, null)))
+        val serverId = getMsgSvrIdByMsgId(msgId) ?: return false
+        return revokeResolved(serverId, msgId)
     }
 
     fun revokeMsgByMsgSvrId(msgSvrId: Long): Boolean {
-        return revokeMsg(MessageInfo(getMsgInfoInstanceByMsgSvrId(msgSvrId, null)))
+        return revokeResolved(msgSvrId, null)
+    }
+
+    private fun revokeResolved(serverId: Long, localId: Long?): Boolean {
+        if (serverId == 0L) return false
+        return try {
+            val msg = MessageInfo(getMsgInfoInstanceByMsgSvrId(serverId))
+            msg.serverId == serverId && (localId == null || msg.id == localId) && revokeMsg(msg)
+        } catch (e: Exception) {
+            WeLogger.w(TAG, "无法核实撤回目标，已跳过", e)
+            false
+        }
     }
 
     private val methodGetMsgInfoByTalkerAndSvrId by dexMethod {

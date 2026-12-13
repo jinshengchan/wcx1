@@ -71,11 +71,13 @@ internal fun AiAssistantHelp() {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("模型", style = MaterialTheme.typography.titleSmall)
-        Text("打开「助手设置 → 模型配置」，新增服务配置。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
+        Text("总览、好友、群聊与总结支持左右滑动。打开「助手设置 → 模型配置」，新增服务配置。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
         Text("从微信使用", style = MaterialTheme.typography.titleSmall)
         Text("打开「聊天输入栏增强」，长按发送键或加号可查看聊天总结、待办、问答、群纪要、周报和跨会话工具。长按消息可润色、写备注、读图翻译或速读长消息。长按朋友圈可生成评论建议，并选择是否带上图片。")
         Text("总览可查看今日记录、好友事件和群摘要。在好友档案开启自动回复和「记录好友事件」后，新识别的约定会记入总览。")
         Text("开启重要信息提醒后，会从自动回复处理的来信中提取期限、金额和地点，保存在本机。")
+        Text("结果与分享", style = MaterialTheme.typography.titleSmall)
+        Text("本会话今日总结只取当前聊天今天的消息，和跨会话的每日总结分开。仅单会话工具可把结果填入空白草稿，需自己确认发送。长图可先切换样式预览，再保存或分享。")
         Text("生成与定时", style = MaterialTheme.typography.titleSmall)
         Text("手动工具点击「生成」才会向所选服务发送内容。每日总结、好友档案和群聊摘要的定时运行需要分别开启。关闭总开关会暂停运行并隐藏相关入口。")
     }
@@ -91,7 +93,7 @@ internal fun AiAssistantSettings(
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
         AiPanel {
             AiSwitchLine("启用 AI 助手", enabled, WcxIcons.Sparkles, AiTint.BLUE, onEnabled)
-            if (!enabled) AiHint("AI 请求与定时任务已暂停。可先配置模型，关键词回复仍由独立开关控制。",
+            if (!enabled) AiHint("助手对话与定时已暂停。仍可手动读取模型列表；独立翻译和关键词回复不受此开关控制。",
                 Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         }
         AiHeading("模型与回复", compact = true)
@@ -309,10 +311,17 @@ internal fun AiAssistantReports(context: Context, account: String, showSchedule:
         AiHeading("历史总结")
         AiPanel {
             if (earlier.isEmpty()) AiHint("暂无历史总结", Modifier.padding(18.dp))
-            earlier.forEachIndexed { index, (date, _) ->
+            earlier.forEachIndexed { index, (date, entry) ->
                 if (index > 0) AiDivider()
-                AiLink(runCatching { aiDay(LocalDate.parse(date)) }.getOrDefault(date),
-                    WcxIcons.NotebookText, minHeight = 64.dp) { selectedDate = date }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        AiLink(runCatching { aiDay(LocalDate.parse(date)) }.getOrDefault(date),
+                            WcxIcons.NotebookText, minHeight = 64.dp) { selectedDate = date }
+                    }
+                    TextButton(onClick = { deleteReport(date, entry) }) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
     }

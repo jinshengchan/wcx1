@@ -78,6 +78,7 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
     private var lastStorageAttempt: WeakReference<Any>? = null
     private var lastAccountAttempt: String? = null
     private var lastAttemptAt = 0L
+    private val messageDbReadProbe = MessageDbReadProbe(3_000L)
 
     private fun currentBinding(): DatabaseBinding? {
         val binding = databaseBinding ?: return null
@@ -97,7 +98,7 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
     /** Only trust a database whose userinfo belongs to the current WeChat account. */
     fun currentAiAccount(): String? = runCatching {
         val account = WeApi.selfWxId.takeIf { it.isNotBlank() } ?: return null
-        val database = if (isReady) db else return null
+        val database = bindingForRead(account)?.database ?: return null
         account.takeIf { ownsAiDatabase(database, it) && db === database && WeApi.selfWxId == it }
     }.getOrNull()
 
@@ -111,8 +112,7 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
 
     private inline fun <T> readAiDatabase(expectedAccount: String?, read: (SQLiteDatabase) -> T): T {
         val account = expectedAccount ?: WeApi.selfWxId
-        check(account.isNotBlank() && isReady && WeApi.selfWxId == account) { "当前微信账号的消息库尚未就绪" }
-        val database = db
+        val database = bindingForRead(account)?.database ?: error("当前微信账号的消息库尚未就绪")
         check(ownsAiDatabase(database, account)) { "当前微信账号的消息库尚未就绪" }
         return read(database).also {
             check(db === database && WeApi.selfWxId == account && ownsAiDatabase(database, account)) {
@@ -483,6 +483,37 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
         return null
     }
 
+    /**
+     * If the host obtained CoreStorage before our hook was registered, try the same validated
+     * getter on the first read. Never try an ambiguous getter or query for a signed-out account.
+     * Do not hold the probe monitor while invoking the getter: its hook may bind synchronously.
+     */
+    private fun bindingForRead(account: String): DatabaseBinding? {
+        if (account.isBlank() || WeApi.selfWxId != account) return null
+        currentBinding()?.takeIf { it.account == account }?.let { return it }
+        if (messageDbReadProbe.begin(account, SystemClock.elapsedRealtime())) {
+            try {
+                val storage = runCatching {
+                    val storageClass = classCoreStorage.clazz
+                    fun matches(method: java.lang.reflect.Method) =
+                        method.declaringClass == classMmKernel.clazz &&
+                            Modifier.isStatic(method.modifiers) && method.parameterCount == 0 &&
+                            method.returnType == storageClass
+                    val getter = runCatching { methodGetStorage.method }.getOrNull()?.takeIf(::matches)
+                        ?: classMmKernel.clazz.declaredMethods.singleOrNull(::matches)
+                    getter?.let { method ->
+                        method.isAccessible = true
+                        method.invoke(null)?.takeIf(storageClass::isInstance)
+                    }
+                }.getOrNull()
+                if (storage != null && WeApi.selfWxId == account) initializeDatabase(storage)
+            } finally {
+                messageDbReadProbe.end()
+            }
+        }
+        return currentBinding()?.takeIf { it.account == account && WeApi.selfWxId == account }
+    }
+
     @Suppress("NOTHING_TO_INLINE")
     inline fun rawQuery(sql: String, args: Array<Any>? = null): Cursor = db.rawQuery(sql, args)
 
@@ -494,7 +525,9 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
 
         var cursor: Cursor? = null
         try {
-            cursor = db.rawQuery(statement, args)
+            val account = WeApi.selfWxId
+            val binding = currentBinding() ?: bindingForRead(account) ?: return emptyList()
+            cursor = binding.database.rawQuery(statement, args)
             if (cursor != null && cursor.moveToFirst()) {
                 val columnNames = cursor.columnNames
                 do {
@@ -611,14 +644,13 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
     fun getDisplayName(convId: String): String {
         if (convId.isEmpty()) error("convId is empty")
         try {
-            val escapedWxid = convId.replace("'", "''")
             val isGroup = convId.isGroupChatWxId
             val sql = if (isGroup) {
-                "SELECT r.nickname FROM rcontact r WHERE r.username = '$escapedWxid'"
+                "SELECT r.nickname FROM rcontact r WHERE r.username = ?"
             } else {
-                "SELECT r.conRemark, r.nickname FROM rcontact r WHERE r.username = '$escapedWxid'"
+                "SELECT r.conRemark, r.nickname FROM rcontact r WHERE r.username = ?"
             }
-            val result = executeQuery(sql)
+            val result = executeQuery(sql, arrayOf<Any>(convId))
             if (result.isEmpty()) return convId
 
             val row = result[0]
