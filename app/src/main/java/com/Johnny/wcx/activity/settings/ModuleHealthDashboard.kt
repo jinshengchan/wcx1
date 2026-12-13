@@ -91,7 +91,7 @@ internal fun ModuleHealthDashboard(
 ) {
     var expanded by remember(results) { mutableStateOf<HealthStatus?>(null) }
     var detail by remember(results, progress != null) { mutableStateOf<HealthItem?>(null) }
-    var confirming by remember(results, progress != null) { mutableStateOf(false) }
+    var showRepair by remember(results, progress != null) { mutableStateOf(false) }
     val outcomes = results.orEmpty()
     val failures = remember(outcomes) { outcomes.filter { it.status == HealthStatus.Fail } }
     val passed = remember(outcomes) { outcomes.count { it.status == HealthStatus.Pass } }
@@ -183,9 +183,7 @@ internal fun ModuleHealthDashboard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 HealthButton("一键检测", Modifier.weight(1f), WcxIcons.RefreshCcw, true, onRescan)
-                                if (failures.isNotEmpty()) {
-                                    HealthButton("一键修复", Modifier.weight(1f)) { confirming = true }
-                                }
+                                HealthButton("一键修复", Modifier.weight(1f), WcxIcons.Wrench) { showRepair = true }
                             }
                         }
                         if (failures.isNotEmpty()) {
@@ -247,8 +245,19 @@ internal fun ModuleHealthDashboard(
             }
         }
     }
-    if (confirming) {
-        HealthSheet(onDismiss = { confirming = false }) {
+    if (showRepair) {
+        HealthSheet(onDismiss = { showRepair = false }) {
+            // 批量修复会改动配置。仅未启用、无结果或没有修复动作时，只说明原因。
+            if (failures.none { it.action != null }) {
+                when {
+                    outcomes.isEmpty() -> HealthNote("暂无检测结果", "请先点「一键检测」，获取检测结果后再试。")
+                    failures.isNotEmpty() -> HealthNote("暂无可自动修复项", "请点开「需要处理」中的异常项查看详情，或重新检测。")
+                    passed == 0 -> HealthNote("暂无已启用的检测项", "未启用不算异常，已保留原有开关状态。")
+                    else -> HealthNote("当前无需修复", "本次检测未发现异常，没有修改任何设置。")
+                }
+                HealthButton("知道了", Modifier.fillMaxWidth(), primary = true) { showRepair = false }
+                return@HealthSheet
+            }
             Text("确认一键修复？", color = Dashboard.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             HealthNote(
                 "此操作会修改配置，不只处理异常项",
@@ -258,10 +267,10 @@ internal fun ModuleHealthDashboard(
                     "完成后会自动复检并对比结果。如需保留原开关状态，请取消并查看单项详情。",
             )
             HealthButton("确认修复", Modifier.fillMaxWidth(), primary = true) {
-                confirming = false
+                showRepair = false
                 onRepair()
             }
-            HealthButton("取消", Modifier.fillMaxWidth()) { confirming = false }
+            HealthButton("取消", Modifier.fillMaxWidth()) { showRepair = false }
         }
     }
 }

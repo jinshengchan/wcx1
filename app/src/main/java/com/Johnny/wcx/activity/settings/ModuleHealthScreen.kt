@@ -51,6 +51,7 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<HealthItem>?>(null) }
+    var wechatVersion by remember { mutableStateOf("未识别") }
     var lastScan by remember { mutableStateOf("尚未检测") }
     var scanDurationMs by remember { mutableStateOf(0L) }
     var progress by remember { mutableStateOf<HealthProgress?>(null) }
@@ -61,6 +62,8 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
         SelfCheckLog.start(title, steps.size)
         steps.forEachIndexed { index, step ->
             progress = HealthProgress(title, step.title, index.toFloat() / steps.size)
+            // Let the actual first step reach the dialog even if every read finishes in one frame.
+            if (showScanDialog && index == 0) androidx.compose.runtime.withFrameNanos { }
             val outcome = withContext(Dispatchers.IO) {
                 runCatching { step.run() }.getOrElse { error ->
                     listOf(HealthItem(step.title, step.title, "异常", false, "执行「${step.title}」时抛出异常：\n$error"))
@@ -90,13 +93,20 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
                 val repairLog = if (repair) collect("一键修复", moduleRepairSteps(context)) else null
                 val startedAt = android.os.SystemClock.elapsedRealtime()
                 val snapshot = collect(if (manual) "正在检测" else "模块自检", moduleHealthSteps(context))
+                // current() reads package and patch metadata. Refresh even if the new rows compare equal.
+                val version = withContext(Dispatchers.IO) {
+                    runCatching { WeChatApis.version()?.current()?.displayVersion() }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: "未识别"
+                }
                 val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
                 if (manual) {
                     progress = HealthProgress("正在检测", "检测完成", 1f)
-                    // Give a near-instant scan a visible acknowledgment without slowing each step.
+                    // Start the minimum visible interval after the completion frame, not during a cold render.
+                    androidx.compose.runtime.withFrameNanos { }
                     delay((550L - elapsed).coerceAtLeast(160L))
                 }
                 items = snapshot
+                wechatVersion = version
                 scanDurationMs = elapsed
                 lastScan = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                 if (repairLog != null) showReportDialog(context, "一键修复结果", repairLog, snapshot)
@@ -108,9 +118,6 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { scan() }
-    val wechatVersion = remember(items) {
-        runCatching { WeChatApis.version()?.current()?.displayVersion() }.getOrNull() ?: "未识别"
-    }
     CompositionLocalProvider(LocalDashboardCustomColors provides ThemeSettings.customColor) {
         ModuleHealthDashboard(
             results = items,
@@ -305,6 +312,12 @@ private fun featureOverview(): List<HealthItem> {
     return out
 }
 
+// An unreadable probe is neither a successful check nor evidence that a repair would help.
+private fun unreadable(label: String, section: String) = HealthItem(
+    label, section, "未取得检测结果", false,
+    "本次无法读取「$label」的状态，不能据此判断功能是否正常。请在微信内打开模块并稍后重新检测。",
+)
+
 private fun wechatApiLayer(context: Context): List<HealthItem> {
     val section = "微信公共 API 层"
     val out = mutableListOf<HealthItem>()
@@ -317,8 +330,13 @@ private fun wechatApiLayer(context: Context): List<HealthItem> {
     out += apiItem(section, "微信 API·群聊", runCatching { WeChatApis.chatrooms() }.getOrNull(), repair)
     out += apiItem(section, "微信 API·版本", runCatching { WeChatApis.version() }.getOrNull(), repair)
 
-    val issues = runCatching { WeChatApis.diagnostics()?.buildCompatibilityIssues() }.getOrNull().orEmpty()
-    val report = runCatching { WeChatApis.diagnostics()?.buildReport() }.getOrNull().orEmpty()
+    val diagnostics = runCatching { WeChatApis.diagnostics() }.getOrNull()
+    val issues = runCatching { diagnostics?.buildCompatibilityIssues() }.getOrNull()
+    if (issues == null) {
+        out += unreadable("微信 API·完整性自检", section)
+        return out
+    }
+    val report = runCatching { diagnostics?.buildReport() }.getOrNull() ?: "未取得详细报告"
     out += HealthItem(
         "微信 API·完整性自检", section,
         if (issues.isBlank()) "全部能力就绪" else "存在缺失项",
@@ -352,9 +370,11 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
     val repair = repairAction(context)
     val openSwitch = openScriptSwitchAction(context)
 
-    val readinessDetail = runCatching { ScriptPluginRuntime.scriptApiReadinessDetail() }.getOrNull()
-    val ready = readinessDetail == null
-    out += HealthItem(
+    // A successful null means ready; a thrown probe does not.
+    val readiness = runCatching { ScriptPluginRuntime.scriptApiReadinessDetail() }
+    val readinessDetail = readiness.getOrNull()
+    val ready = readiness.isSuccess && readinessDetail == null
+    out += if (readiness.isFailure) unreadable("脚本运行时就绪", section) else HealthItem(
         "脚本运行时就绪", section,
         if (ready) "已就绪" else "未就绪", ready,
         if (ready) "脚本运行时依赖的微信数据库（rcontact/chatroom）可读，插件可正常加载。"
@@ -363,9 +383,9 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
         action = if (ready) null else repair.second,
     )
 
-    val bootstrap = runCatching { HchatScriptBootstrap.status }.getOrDefault("未知")
-    val bootstrapOk = bootstrap.contains("成功") || bootstrap.contains("已安装")
-    out += HealthItem(
+    val bootstrap = runCatching { HchatScriptBootstrap.status }.getOrNull()
+    val bootstrapOk = bootstrap != null && (bootstrap.contains("成功") || bootstrap.contains("已安装"))
+    out += if (bootstrap == null) unreadable("脚本引导链路", section) else HealthItem(
         "脚本引导链路", section, if (bootstrapOk) "已就绪" else "未就绪", bootstrapOk,
         "引导链路状态：$bootstrap",
         actionLabel = if (bootstrapOk) null else repair.first,
@@ -375,8 +395,8 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
     val globalOn = runCatching {
         HchatStorage.preferences(context, ScriptPluginSettings.PREFS_NAME)
             .getBoolean(ScriptPluginSettings.KEY_ENABLE, ScriptPluginSettings.DEFAULT_ENABLE)
-    }.getOrDefault(false)
-    out += HealthItem(
+    }.getOrNull()
+    out += if (globalOn == null) unreadable("插件总开关", section) else HealthItem(
         "插件总开关", section, if (globalOn) "已开启" else "已关闭", globalOn,
         if (globalOn) "插件总开关已开启，启动时会自动加载已启用的插件。"
         else "插件总开关未开启，所有脚本插件都不会工作。",
@@ -385,8 +405,8 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
         inactive = !globalOn,
     )
 
-    val hookCount = runCatching { HookRegistry.get().size() }.getOrDefault(0)
-    out += HealthItem(
+    val hookCount = runCatching { HookRegistry.get().size() }.getOrNull()
+    out += if (hookCount == null) unreadable("脚本 Hook 注册", section) else HealthItem(
         "脚本 Hook 注册", section, "$hookCount 个", hookCount > 0,
         if (hookCount > 0) "已注册 $hookCount 个 Hook（脚本的消息/菜单等监听）。"
         else "0 个：脚本引导链路可能未完成。",
@@ -401,11 +421,11 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
         else "关键类缺失：插件会全部加载失败，请更新到最新版本（无法自动修复）。",
     )
 
-    val plugins = runCatching { ScriptPluginRuntime.listPlugins(context) }.getOrDefault(emptyList())
-    val enabledPlugins = plugins.count {
-        runCatching { ScriptPluginRuntime.isPluginEnabled(context, it.id) }.getOrDefault(false)
-    }
-    out += HealthItem(
+    val plugins = runCatching { ScriptPluginRuntime.listPlugins(context) }.getOrNull()
+    val enabledPlugins = runCatching {
+        plugins?.count { ScriptPluginRuntime.isPluginEnabled(context, it.id) }
+    }.getOrNull()
+    out += if (plugins == null || enabledPlugins == null) unreadable("本地插件", section) else HealthItem(
         "本地插件", section, "已装 ${plugins.size} 个，已启用 $enabledPlugins 个",
         plugins.isEmpty() || enabledPlugins > 0,
         when {
@@ -416,16 +436,16 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
         inactive = enabledPlugins == 0,
     )
 
-    val loadErrors = collectPluginLoadErrors(context)
+    val loadErrors = runCatching { plugins?.let { collectPluginLoadErrors(it) } }.getOrNull()
     val reloadAct: Pair<String, () -> String> = "重载全部插件" to {
-        val enabled = plugins.filter {
+        val enabled = plugins.orEmpty().filter {
             runCatching { ScriptPluginRuntime.isPluginEnabled(context, it.id) }.getOrDefault(false)
         }
         var ok = 0
         enabled.forEach { p -> runCatching { ScriptPluginRuntime.reloadPluginAsync(context, p.id) }.onSuccess { ok++ } }
         "已重载 $ok/${enabled.size} 个已启用插件"
     }
-    out += HealthItem(
+    out += if (loadErrors == null) unreadable("插件加载错误", section) else HealthItem(
         "插件加载错误", section,
         if (loadErrors.isEmpty()) "无" else loadErrors.joinToString(" ｜ "),
         loadErrors.isEmpty(),
@@ -446,21 +466,21 @@ private fun scriptRuntime(context: Context): List<HealthItem> {
 
 private fun hookTasks(): List<HealthItem> {
     val section = "Hook 安装任务与就绪阶段"
-    val snapshot = runCatching { DexInstallScheduler.snapshot() }.getOrDefault(emptyList())
-    val pending = snapshot.count { !it.installed }
+    val snapshot = runCatching { DexInstallScheduler.snapshot() }.getOrNull()
+    val pending = snapshot.orEmpty().count { !it.installed }
     val out = mutableListOf<HealthItem>()
 
     val retryAll: Pair<String, () -> String> = "重排重试" to {
         runCatching { DexInstallScheduler.ensureWarmupReady(); DexInstallScheduler.retryAllPending() }
         "已触发重排重试，当前待装 " + runCatching { DexInstallScheduler.pendingCount() }.getOrDefault(0) + " 个"
     }
-    out += HealthItem(
+    out += if (snapshot == null) unreadable("Hook 安装任务", section) else HealthItem(
         "Hook 安装任务", section, "共 ${snapshot.size} 个，待装 $pending", pending == 0,
         "模块共有 ${snapshot.size} 个需要 DexKit 解析后安装的 Hook 任务，当前待装 $pending 个。\n待装/失败的任务会让对应功能暂时失效。",
         actionLabel = if (pending == 0) null else retryAll.first,
         action = if (pending == 0) null else retryAll.second,
     )
-    snapshot.forEach { task ->
+    snapshot.orEmpty().forEach { task ->
         val ok = task.installed
         val value = if (ok) "✅ 已安装" else "⚠ ${if (task.paused) "已暂停" else "待重试"}（第 ${task.retryIndex} 次）"
         out += HealthItem(
@@ -472,8 +492,8 @@ private fun hookTasks(): List<HealthItem> {
             action = if (ok) null else retryAll.second,
         )
     }
-    val level = runCatching { DexInstallScheduler.readyLevelName() }.getOrDefault("未知")
-    out += HealthItem(
+    val level = runCatching { DexInstallScheduler.readyLevelName() }.getOrNull()
+    out += if (level == null) unreadable("就绪阶段", section) else HealthItem(
         "就绪阶段", section, level, level.contains("WARMUP"),
         "阶段顺序：EARLY < BRIDGE < WARMUP。\n只有推进到 WARMUP 后，脚本级 Hook（菜单/消息监听等）才会执行。当前为 $level。",
         actionLabel = if (level.contains("WARMUP")) null else retryAll.first,
@@ -534,6 +554,10 @@ private fun secretFriendSection(): List<HealthItem> {
     val faces = runCatching {
         SecretFriendDiagnostics.collectDetailRows().filter { it.section == "各隐藏面" }
     }.getOrDefault(emptyList())
+    if (master && faces.isEmpty()) {
+        out += unreadable("密友隐藏面生效", section)
+        return out
+    }
     val onFaces = faces.count { it.ok }
     out += HealthItem(
         "密友隐藏面生效", section, "$onFaces/${faces.size}", master && onFaces == faces.size,
@@ -692,28 +716,15 @@ private fun moduleRepairSteps(context: Context): List<HealthStep> {
 }
 
 /** 采集各插件最近一次加载失败原因（读插件目录 log.txt 尾部）。 */
-private fun collectPluginLoadErrors(context: Context): List<String> {
-    val plugins = runCatching { ScriptPluginRuntime.listPlugins(context) }.getOrDefault(emptyList())
-    return runCatching {
-        plugins.mapNotNull { plugin ->
-            val message = runCatching {
-                val logFile = java.io.File(plugin.dir, "log.txt")
-                if (!logFile.isFile) {
-                    null
-                } else {
-                    val lines = logFile.readLines().takeLast(120)
-                    val index = lines.indexOfLast { it.contains("ERROR") }
-                    val okIndex = lines.indexOfLast { it.contains("插件加载成功") }
-                    if (index < 0 || index < okIndex) {
-                        null
-                    } else {
-                        val head = lines[index].substringAfter("ERROR", lines[index]).trim()
-                        val detail = lines.getOrNull(index + 1)?.trim().orEmpty()
-                        "$head $detail".trim()
-                    }
-                }
-            }.getOrNull()
-            message?.takeIf { it.isNotBlank() }?.let { "${plugin.displayName ?: plugin.id}: $it" }
-        }
-    }.getOrDefault(emptyList())
-}
+private fun collectPluginLoadErrors(plugins: List<ScriptPluginRuntime.ScriptPlugin>): List<String> =
+    plugins.mapNotNull { plugin ->
+        val logFile = java.io.File(plugin.dir, "log.txt")
+        if (!logFile.isFile) return@mapNotNull null
+        val lines = logFile.readLines().takeLast(120)
+        val index = lines.indexOfLast { it.contains("ERROR") }
+        val okIndex = lines.indexOfLast { it.contains("插件加载成功") }
+        if (index < 0 || index < okIndex) return@mapNotNull null
+        val head = lines[index].substringAfter("ERROR", lines[index]).trim()
+        val detail = lines.getOrNull(index + 1)?.trim().orEmpty()
+        "$head $detail".trim().takeIf { it.isNotBlank() }?.let { "${plugin.displayName ?: plugin.id}: $it" }
+    }
