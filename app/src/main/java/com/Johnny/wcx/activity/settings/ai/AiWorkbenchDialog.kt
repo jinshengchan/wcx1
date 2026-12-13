@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.*
 import com.Johnny.wcx.features.items.chat.AIReplyAssistant
+import com.Johnny.wcx.features.items.chat.ModelPage
 import com.Johnny.wcx.ai.AiProfileSummary
 import com.Johnny.wcx.ai.AiProfileInitializer
 import com.Johnny.wcx.ai.AiProfileStore
@@ -85,8 +86,12 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
         }
     }
 
+    var modelPage by remember(page) { mutableStateOf<ModelPage>(ModelPage.Overview) }
     fun navigate(next: AiPage) { if (next != pages.last()) pages.add(next) }
     fun back() {
+        if (!accountChanged && page == AiPage.MODELS) {
+            modelPage.parent()?.let { modelPage = it; return }
+        }
         if (accountChanged || pages.size == 1) onDismiss() else pages.removeAt(pages.lastIndex)
     }
     fun selectFriend(selected: IWeContact?) {
@@ -122,7 +127,7 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
     var reportSchedule by remember(page) { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize(), color = AiTone.backdrop, contentColor = AiTone.ink) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            WorkbenchHeader(page, main, pages.size > 1, accountChanged, ::back, ::navigate) {
+            WorkbenchHeader(page, main, pages.size > 1, accountChanged, modelPage.title, ::back, ::navigate) {
                 reportSchedule = !reportSchedule
             }
             val fullWidth = !accountChanged && account != null && (page == AiPage.FRIEND || page == AiPage.GROUP)
@@ -139,7 +144,7 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
                         if (next) pages.add(AiPage.OVERVIEW)
                         pages.add(AiPage.SETTINGS)
                     }
-                    page == AiPage.MODELS -> AIReplyAssistant.Models(activity, account)
+                    page == AiPage.MODELS -> AIReplyAssistant.Models(activity, account, modelPage) { modelPage = it }
                     page == AiPage.HELP -> AiAssistantHelp()
                     !enabled -> WorkbenchStatus("请先启用 AI 助手。")
                     page == AiPage.OPTIONS -> Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -211,7 +216,7 @@ internal fun AiWorkbenchDialog(activity: ComponentActivity) = showComposeDialog(
 
 @Composable
 private fun WorkbenchHeader(
-    page: AiPage, main: Boolean, nested: Boolean, accountChanged: Boolean, back: () -> Unit,
+    page: AiPage, main: Boolean, nested: Boolean, accountChanged: Boolean, modelTitle: String, back: () -> Unit,
     navigate: (AiPage) -> Unit, schedule: () -> Unit,
 ) {
     val overview = page == AiPage.OVERVIEW
@@ -232,6 +237,7 @@ private fun WorkbenchHeader(
         val label = when (page) {
             AiPage.OVERVIEW -> "AI 助手"
             AiPage.REPORTS -> "每日总结"
+            AiPage.MODELS -> modelTitle
             else -> page.title
         }
         Text(label, Modifier.weight(1f).padding(start = if (overview) 6.dp else 0.dp),
@@ -283,35 +289,6 @@ internal fun AiRow(label: String, icon: ImageVector, summary: String? = null, on
     }
 }
 
-@Composable
-internal fun AiProviderChoice(purpose: Purpose, revision: Int, onSelection: (ReplyProfiles.Provider?) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val profiles = remember(revision) { ReplyProfiles.read() }
-    val selected = remember(revision) { profiles.providers.firstOrNull { it.id == AiConfig.providerId(purpose) } }
-    Column {
-        TextButton(onClick = { expanded = true }, enabled = profiles.providers.isNotEmpty()) {
-            Text(selected?.let { "模型：${it.displayName()}" } ?: "选择模型配置")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            (listOf(null) + profiles.providers).forEach { provider ->
-                DropdownMenuItem(
-                    text = { Text(provider?.displayName() ?: "清除选择") },
-                    onClick = {
-                        expanded = false
-                        onSelection(provider)
-                    },
-                )
-            }
-        }
-        when {
-            profiles.damaged -> Text("模型配置无法读取，请检查服务配置。")
-            profiles.providers.isEmpty() -> Text("请先新增模型配置。")
-            selected == null -> Text("请选择用于此功能的模型配置。")
-            !AiConfig.isConfigured(purpose) -> Text("当前模型配置缺少所需信息，请检查服务配置。")
-        }
-    }
-}
-
 internal fun changeAiProvider(
     context: Context,
     account: String,
@@ -326,8 +303,6 @@ internal fun changeAiProvider(
     if (updated) onChanged()
     else showToast(context, "模型配置或微信账号已变化，请重新打开工作台。")
 }
-
-private fun ReplyProfiles.Provider.displayName() = "$name · $model"
 
 internal fun AiConfig.Selection.displayName() = "$providerName · $model（$endpointHost）"
 

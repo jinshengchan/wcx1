@@ -4,9 +4,17 @@
 
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+
     <!-- Android 11+ package visibility: allow main app to query WeChat -->
     <queries>
         <package android:name="com.tencent.mm" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application
@@ -44,6 +52,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Only the alias is reachable from the host. Its name avoids the in-host ActivityProxy. -->
+        <activity
+            android:name=".siwc.SiwcActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="" />
+        <activity-alias
+            android:name="com.Johnny.siwc.WcxChatEntry"
+            android:exported="true"
+            android:targetActivity=".siwc.SiwcActivity" />
 
         <activity
             android:name=".activity.TransparentActivity"

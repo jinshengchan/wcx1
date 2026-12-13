@@ -23,10 +23,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.ui.dashboard.*
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -120,6 +122,13 @@ internal fun FeaturesPager(
     val hasInput = queryState.text.isNotEmpty()
     val query = queryState.text.toString().trim()
     val searching = query.isNotBlank()
+    var submittedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingSearch = visible && focused
+    val showResults = searching && submittedQuery == query && !editingSearch
+    LaunchedEffect(query) {
+        // Once edited, even retyping an earlier query must not submit it again.
+        if (submittedQuery != query) submittedQuery = null
+    }
 
     // 设置页搜索**显式排除密友功能**：避免输入任意关键词（如"隐藏"）就把密友功能暴露出来。
     // 密友入口 = 设置分类列表最后一项；分类详情页仍按 categories 正常显示全部密友开关。
@@ -128,13 +137,24 @@ internal fun FeaturesPager(
             .filterIsInstance<SwitchFeature>()
             .filter { item -> "密友功能" !in item.categories }
     }
-    val filteredItems = remember(query) {
-        if (!searching) emptyList()
-        else searchableItems.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                    it.description.contains(query, ignoreCase = true) ||
-                    (it === AiWorkbench && "AI回复助手".contains(query.replace(" ", ""), ignoreCase = true))
+    fun matchesFor(term: String): List<SwitchFeature> {
+        if (term.isBlank()) return emptyList()
+        return searchableItems.filter {
+            it.name.contains(term, ignoreCase = true) ||
+                    it.description.contains(term, ignoreCase = true) ||
+                    (it === AiWorkbench && "AI回复助手".contains(term.replace(" ", ""), ignoreCase = true))
         }.map { if (it.name in AI_REPLY_CHILDREN) AiWorkbench else it }.distinctBy { it.name }
+    }
+    val filteredItems = remember(query) { matchesFor(query) }
+    val suggestions = remember(query, filteredItems, showResults) {
+        if (showResults) emptyList()
+        else filteredItems.sortedBy {
+            when {
+                it.name.startsWith(query, ignoreCase = true) -> 0
+                it.name.contains(query, ignoreCase = true) -> 1
+                else -> 2
+            }
+        }.take(5).map { it.name }
     }
     val searchRevision = remember { mutableIntStateOf(0) }
     val latestFeaturesChanged = rememberUpdatedState(onFeaturesChanged)
@@ -149,7 +169,7 @@ internal fun FeaturesPager(
         FeaturesProvider.ALL_HOOK_ITEMS.withIndex().associate { (index, item) -> item to index }
     }
     var searchHistory by remember { mutableStateOf(loadFeatureSearchHistory()) }
-    val showHistory = visible && focused && !hasInput && searchHistory.isNotEmpty()
+    val showHistory = editingSearch && !searching && searchHistory.isNotEmpty()
 
     fun saveHistory(next: List<String>) {
         if (next == searchHistory) return
@@ -158,12 +178,40 @@ internal fun FeaturesPager(
         searchHistory = next
     }
 
+    fun submitSearch() {
+        // The IME may commit its last character and submit before recomposition.
+        val term = queryState.text.toString().trim()
+        if (term.isEmpty()) return
+        submittedQuery = term
+        val matches = if (term == query) filteredItems else matchesFor(term)
+        if (matches.isNotEmpty()) {
+            saveHistory(updateFeatureSearchHistory(searchHistory, term))
+        }
+        focusManager.clearFocus()
+        listState.requestScrollToItem(0)
+    }
+
+    fun fillSearchTerm(term: String, fromHistory: Boolean = false) {
+        submittedQuery = null
+        // History is inside the search box. A suggestion is a separate lazy item,
+        // so the field might be off-screen and cannot safely request focus yet.
+        if (fromHistory) focusRequester.requestFocus()
+        queryState.edit {
+            replace(0, length, term)
+            selection = TextRange(length)
+        }
+        listState.requestScrollToItem(0)
+    }
+
     // A back press while searching clears the query first (after the IME's own
     // back has dismissed the keyboard) rather than exiting the module settings.
-    BackHandler(enabled = visible && (hasInput || showHistory || onlyEnabled)) {
+    BackHandler(enabled = visible && (hasInput || editingSearch || onlyEnabled)) {
         when {
-            hasInput -> queryState.clearText()
-            showHistory -> focusManager.clearFocus()
+            hasInput -> {
+                submittedQuery = null
+                queryState.clearText()
+            }
+            editingSearch -> focusManager.clearFocus()
             else -> onlyEnabled = false
         }
     }
@@ -171,7 +219,12 @@ internal fun FeaturesPager(
     DashboardPage("功能", state = listState) {
         item(key = "feature-search") {
             Column(
-                Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus }.focusGroup()
+                Modifier.fillMaxWidth().onFocusChanged {
+                    // Refocusing the field returns to draft mode. An old results
+                    // list must not reappear just because the user leaves the field.
+                    if (it.hasFocus && !focused) submittedQuery = null
+                    focused = it.hasFocus
+                }.focusGroup()
                     .clip(RoundedCornerShape(16.dp)).background(Dashboard.card),
             ) {
                 BasicTextField(
@@ -182,10 +235,7 @@ internal fun FeaturesPager(
                     lineLimits = TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     onKeyboardAction = { defaultAction ->
-                        if (filteredItems.isNotEmpty()) {
-                            saveHistory(updateFeatureSearchHistory(searchHistory, query))
-                        }
-                        defaultAction()
+                        if (queryState.text.isBlank()) defaultAction() else submitSearch()
                     },
                     decorator = { input ->
                         Row(
@@ -205,9 +255,29 @@ internal fun FeaturesPager(
                             if (hasInput) {
                                 IconButton(onClick = {
                                     focusRequester.requestFocus()
+                                    submittedQuery = null
                                     queryState.clearText()
                                 }) {
                                     DashboardIcon(WcxIcons.X, "清空搜索", Modifier.size(17.dp), tint = Dashboard.muted)
+                                }
+                            }
+                            if (searching) {
+                                DashboardTextButton(
+                                    onClick = ::submitSearch,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Material3Text("搜索", color = Dashboard.active, fontSize = 13.sp)
+                                }
+                            } else if (editingSearch) {
+                                DashboardTextButton(
+                                    onClick = {
+                                        submittedQuery = null
+                                        queryState.clearText()
+                                        focusManager.clearFocus()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Material3Text("取消", color = Dashboard.active, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -216,13 +286,7 @@ internal fun FeaturesPager(
                 if (showHistory) {
                     FeatureSearchHistory(
                         terms = searchHistory,
-                        onChoose = { term ->
-                            focusRequester.requestFocus()
-                            queryState.edit {
-                                replace(0, length, term)
-                                selection = TextRange(length)
-                            }
-                        },
+                        onChoose = { fillSearchTerm(it, fromHistory = true) },
                         onRemove = { term ->
                             focusRequester.requestFocus()
                             saveHistory(removeFeatureSearchHistoryEntry(searchHistory, term))
@@ -236,7 +300,7 @@ internal fun FeaturesPager(
             }
         }
 
-        if (searching) {
+        if (showResults) {
             if (filteredItems.isEmpty()) {
                 item(key = "feature-search-empty") {
                     CategoryDesignEmpty("未匹配到任何相关功能")
@@ -265,7 +329,29 @@ internal fun FeaturesPager(
                     }
                 }
             }
-        } else {
+        } else if (searching) {
+            item(key = "feature-search-suggestions") {
+                CategoryDesignSection("搜索联想")
+                if (suggestions.isEmpty()) {
+                    CategoryDesignEmpty("暂无联想词，可按「搜索」查看结果")
+                } else {
+                    suggestions.forEachIndexed { index, term ->
+                        CategoryDesignCardItem(index, suggestions.size) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) { fillSearchTerm(term) }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DashboardIcon(WcxIcons.Search, null, Modifier.size(16.dp), tint = Dashboard.muted)
+                                Spacer(Modifier.width(10.dp))
+                                Material3Text(term, color = Dashboard.ink, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!editingSearch) {
             item(key = "feature-filter") {
                 DashboardSegments(listOf("分类浏览", "已启用 ${enabled.size}"), if (onlyEnabled) 1 else 0) {
                     focusManager.clearFocus()

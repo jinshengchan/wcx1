@@ -1,5 +1,11 @@
 package com.Johnny.wcx.features.items.chat
 
+import com.Johnny.wcx.siwc.SiwcEntry
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -65,13 +71,14 @@ import kotlinx.coroutines.withContext
 @Feature(
     name = "长按智能回复",
     categories = ["聊天"],
-    description = "消息长按菜单添加「智能回复」: AI 生成多条备选回复, 点击填入输入框后手动发送 (需配置 OpenAI 兼容接口与 API Key)"
+    description = "长按消息选择「智能回复」使用配置的模型，或选择「ChatGPT 回复」单独授权并确认生成草稿。"
 )
 object SmartLongPressReply : ClickableFeature(),
     WeChatMessageContextMenuApi.IMenuItemsProvider {
 
     private const val TAG = "SmartLongPressReply"
     private const val MENU_ITEM_ID = 777026
+    private const val CHATGPT_MENU_ITEM_ID = 777076
 
     private val generating = AtomicBoolean(false)
 
@@ -117,8 +124,59 @@ object SmartLongPressReply : ClickableFeature(),
                 multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Unsupported,
             ) { view, chattingContext, msgInfo ->
                 if (AiConfig.isMasterEnabled && configuredEnabled) startSmartReply(view, chattingContext, msgInfo)
-            }
+            },
+            // A separate, explicit choice. Do not open the existing API-based auto-generating dialog.
+            // isText also includes quoted XML payloads; accept plain text only, without history.
+            WeChatMessageContextMenuApi.MenuItem(
+                CHATGPT_MENU_ITEM_ID, "ChatGPT 回复", SendIcon, MaterialSymbols.Outlined.Send,
+                isSupported = { AiConfig.isMasterEnabled && configuredEnabled && it.typeCode == 1 },
+                multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Unsupported,
+            ) { view, chat, msg ->
+                if (view.isAttachedToWindow && AiConfig.isMasterEnabled && configuredEnabled && msg.typeCode == 1) {
+                    try {
+                        val text = if (msg.isInGroupChat && !msg.isSelfSender) ReplySpeakers.body(msg.content)
+                            else msg.content
+                        openChatGpt(chat.activity, text, msg.talker)
+                    } catch (_: Exception) {
+                        showToast(view.context, "无法读取这条消息，请重试")
+                    }
+                }
+            },
         )
+    }
+
+    // Use the existing same-chat manual guard only in the host. No talker ID leaves WeChat.
+    private fun openChatGpt(activity: Activity, text: String, talker: String) {
+        val host = WeakReference(activity)
+        val app = activity.application
+        val handler = Handler(Looper.getMainLooper())
+        val release = AIAutoReply.beginManual(talker)
+        val guard = object : Application.ActivityLifecycleCallbacks, Runnable {
+            override fun run() {
+                handler.removeCallbacks(this)
+                try { app.unregisterActivityLifecycleCallbacks(this) } finally { release() }
+            }
+            override fun onActivityResumed(a: Activity) { if (a === host.get()) run() }
+            override fun onActivityDestroyed(a: Activity) { if (a === host.get()) run() }
+            override fun onActivityStarted(a: Activity) = Unit
+            override fun onActivityStopped(a: Activity) = Unit
+            override fun onActivityPaused(a: Activity) {
+                if (a === host.get()) {
+                    handler.removeCallbacks(this)
+                    handler.postDelayed(this, 10 * 60_000L) // Bound a lost host lifecycle callback.
+                }
+            }
+            override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
+            override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
+        }
+        var opened = false
+        try {
+            app.registerActivityLifecycleCallbacks(guard)
+            handler.postDelayed(guard, 4_000L) // An OEM may silently suppress external launches.
+            opened = SiwcEntry.open(activity, SiwcEntry.Page.MANUAL, enabled = true, text = text)
+        } finally {
+            if (!opened) guard.run()
+        }
     }
 
     // ── 长按入口：生成 → 展示备选 → 填入草稿 ───────────────────────────────
@@ -339,7 +397,7 @@ object SmartLongPressReply : ClickableFeature(),
                 title = { Text("长按智能回复 设置") },
                 text = {
                     DefaultColumn(scrollable = true) {
-                        Text("请在「AI 助手 → 设置 → 模型管理」中配置手动回复模型。")
+                        Text("以下设置仅用于「智能回复」。另一个长按入口「ChatGPT 回复」只使用选中的普通文本，不附加上下文。")
                         OutlinedTextField(
                             value = cnt,
                             onValueChange = { cnt = it.filter { c -> c.isDigit() } },

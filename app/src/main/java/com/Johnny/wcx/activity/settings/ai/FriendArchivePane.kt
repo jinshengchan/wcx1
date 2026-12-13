@@ -234,7 +234,7 @@ private fun ColumnScope.FriendArchiveDetail(
     ) {
         item {
             ArchiveHeader(name, friend.avatarUrl.ifBlank { saved?.avatarUrl.orEmpty() }, saved)
-            if (!configured) WorkbenchStatus("请在「助手设置 → 模型配置」选择好友档案模型。")
+            if (!configured) WorkbenchStatus("请在「助手设置 → 模型管理」选择好友档案模型。")
             if (loading) WorkbenchStatus("正在读取档案…")
             if (running || saved?.busy == true) {
                 WorkbenchStatus(saved?.progress?.ifBlank { "正在处理档案…" } ?: "正在处理档案…")

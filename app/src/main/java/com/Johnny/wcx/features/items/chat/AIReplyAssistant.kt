@@ -1,16 +1,15 @@
 package com.Johnny.wcx.features.items.chat
 
+import com.Johnny.wcx.siwc.SiwcEntry
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
-import com.Johnny.wcx.activity.settings.ai.AiSection
-import com.Johnny.wcx.activity.settings.ai.AiRow
-import com.Johnny.wcx.activity.settings.ai.AiProviderChoice
-import com.Johnny.wcx.activity.settings.ai.changeAiProvider
+import com.Johnny.wcx.activity.settings.ai.*
+import com.Johnny.wcx.ui.dashboard.WcxIcons
+import com.Johnny.wcx.features.ai.AiWireProtocol
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.Johnny.wcx.features.ai.AiConfig
 import com.Johnny.wcx.ai.AiAutoIncrementalScheduler
 import com.Johnny.wcx.ai.AiDailyReport
@@ -36,12 +35,12 @@ internal object AIReplyAssistant {
 
     @Composable
     fun Replies(context: ComponentActivity, models: () -> Unit, friends: () -> Unit) {
-        val state = remember { ReplyProfiles.read() }
+        val state = remember { ReplyProfiles.preview() }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (state.damaged) Text("模型配置读取失败，已暂停 AI 请求。", color = MaterialTheme.colorScheme.error)
             AiSection("手动回复") {
-                ReplyToggle(context, SmartLongPressReply, "长按智能回复", "选择候选后填入草稿，由你发送")
+                ReplyToggle(context, SmartLongPressReply, "长按智能回复", "智能回复可填入草稿；ChatGPT 回复需单独确认并复制")
                 AiRow("回复模型", MaterialSymbols.Outlined.Cloud, modelLabel(state, ReplyProfiles.Mode.MANUAL), models)
                 AiRow("候选数量、风格与上下文", MaterialSymbols.Outlined.Tune) {
                     SmartLongPressReply.onClick(context)
@@ -78,37 +77,81 @@ internal object AIReplyAssistant {
     }
 
     @Composable
-    fun Models(context: ComponentActivity, account: String?) {
+    fun Models(context: ComponentActivity, account: String?, page: ModelPage, navigate: (ModelPage) -> Unit) {
         var revision by remember { mutableIntStateOf(0) }
-        val state = remember(revision) { ReplyProfiles.read() }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            AiSection("服务配置") {
-                if (state.damaged) {
-                    Text("模型配置读取失败，原配置已保留。请恢复后再使用。", color = MaterialTheme.colorScheme.error)
-                } else {
-                    state.providers.forEach { provider ->
-                        AiRow(provider.name, MaterialSymbols.Outlined.Edit, provider.model) {
-                            editProfile(context, provider, state) { revision++ }
-                        }
+        val state = remember(revision) { ReplyProfiles.preview() }
+        val scroll = rememberScrollState()
+        fun finish() {
+            revision++
+            navigate(ModelPage.Overview)
+        }
+        if (state.damaged) {
+            Text("模型配置读取失败，原配置已保留。请恢复后再使用。", color = MaterialTheme.colorScheme.error)
+            return
+        }
+        when (page) {
+            ModelPage.Providers -> ModelProviderPicker { navigate(ModelPage.Add(it)) }
+            is ModelPage.Add, is ModelPage.Edit -> {
+                val profile = if (page is ModelPage.Edit) {
+                    state.providers.firstOrNull { it.id == page.id } ?: run {
+                        Text("此配置已变更，请返回重试。")
+                        return
                     }
-                    AiRow("新增模型配置", MaterialSymbols.Outlined.Add) {
-                        editProfile(context, null, state) { revision++ }
-                    }
-                }
+                } else null
+                AiModelEditor(profile, profile?.let { usageLabel(state, it.id) },
+                    initial = (page as? ModelPage.Add)?.preset,
+                    onPreset = { if (profile == null) navigate(ModelPage.Add(it)) },
+                    onChatGpt = { SiwcEntry.open(context, it, AiConfig.isMasterEnabled) },
+                    onDelete = { if (profile != null) confirmDelete(context, profile, ::finish) },
+                    onDismiss = { navigate(page.parent() ?: ModelPage.Overview) }, onSaved = ::finish)
             }
-            if (!state.damaged && state.providers.isNotEmpty()) {
-                AiSection("回复使用的模型") {
-                    ProfileChoices(ReplyProfiles.Mode.MANUAL, state) { revision++ }
-                    HorizontalDivider()
-                    ProfileChoices(ReplyProfiles.Mode.AUTO, state) { revision++ }
+            ModelPage.Overview -> Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(vertical = 8.dp)) {
+                AiHint("先添加服务，再为各用途选模型。")
+                AiHeading("服务配置") {
+                    androidx.compose.material3.TextButton(onClick = { navigate(ModelPage.Providers) },
+                        enabled = state.providers.size < 8, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.textButtonColors(containerColor = AiTint.GREEN.background,
+                            contentColor = AiTint.GREEN.ink)) {
+                        Text(if (state.providers.size < 8) "＋ 添加服务" else "已达 8 份上限")
+                    }
                 }
-                AiSection("当前微信账号") {
-                    if (account == null) Text("请先进入微信主界面，等待账号就绪。")
-                    else purposes.forEach { (purpose, label) ->
-                        Text(label, style = MaterialTheme.typography.titleSmall)
-                        AiProviderChoice(purpose, revision) { provider ->
-                            changeAiProvider(context, account, purpose, provider) {
+                ModelCard {
+                    if (state.providers.isEmpty()) AiHint("还没有服务，点击「添加服务」开始。", Modifier.padding(16.dp))
+                    state.providers.forEachIndexed { index, provider ->
+                        if (index > 0) AiDivider(0.dp)
+                        ModelRow(provider.name, "默认模型：" + provider.model, MaterialSymbols.Outlined.Key,
+                            badge = if (provider.protocol == AiWireProtocol.OLLAMA && provider.key.isBlank())
+                                "免密钥" else "API Key") { navigate(ModelPage.Edit(provider.id)) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                ModelCard {
+                    ModelRow("ChatGPT 账号", "独立授权与测试 · 仅长按手动回复",
+                        MaterialSymbols.Outlined.Open_in_new, compact = true) {
+                        SiwcEntry.open(context, SiwcEntry.Page.ACCOUNT, AiConfig.isMasterEnabled)
+                    }
+                }
+                AiHeading("按用途分配模型")
+                ModelCard {
+                    AiHint("通用 · 各微信账号共用", Modifier.padding(start = 14.dp, top = 10.dp))
+                    ProfileChoices(ReplyProfiles.Mode.MANUAL, state) { revision++ }
+                    AiDivider(0.dp)
+                    ProfileChoices(ReplyProfiles.Mode.AUTO, state) { revision++ }
+                    AiDivider(0.dp)
+                    AiHint(if (account != null) "当前微信账号" else "请先进入微信主界面，等待账号就绪。",
+                        Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp))
+                    purposes.forEachIndexed { i, (purpose, label) ->
+                        if (i > 0) AiDivider(0.dp)
+                        val icon = when (purpose) {
+                            AiConfig.Purpose.FRIEND_PROFILE -> WcxIcons.Folder
+                            AiConfig.Purpose.GROUP_DIGEST -> WcxIcons.UsersRound
+                            else -> WcxIcons.ListChecks
+                        }
+                        val selected = remember(account, revision, purpose) {
+                            if (account == null) null else state.providers.firstOrNull { it.id == AiConfig.providerId(purpose) }
+                        }
+                        AccountChoice(label, icon, selected, state, account != null) { provider ->
+                            if (account != null) changeAiProvider(context, account, purpose, provider) {
                                 revision++
                                 when (purpose) {
                                     AiConfig.Purpose.FRIEND_PROFILE -> AiAutoIncrementalScheduler.wake()
@@ -119,9 +162,37 @@ internal object AIReplyAssistant {
                         }
                     }
                 }
+                AiHint("添加服务不会替换现有模型。点用途可单独更换配置。", Modifier.padding(top = 12.dp, bottom = 12.dp))
             }
         }
     }
+
+    @Composable
+    private fun AccountChoice(
+        label: String, icon: ImageVector, selected: ReplyProfiles.Provider?, state: ReplyProfiles.State,
+        ready: Boolean, onSelection: (ReplyProfiles.Provider?) -> Unit,
+    ) {
+        var expanded by remember(ready) { mutableStateOf(false) }
+        val summary = when {
+            !ready -> "等待账号就绪"
+            selected == null -> "未选择模型"
+            else -> "${selected.name} · ${selected.model}" + if (selected.isComplete()) "" else " · 配置不完整"
+        }
+        Box {
+            ModelRow(label, summary, icon, compact = true, enabled = ready && state.providers.isNotEmpty()) {
+                expanded = true
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                (listOf(null) + state.providers).forEach { provider ->
+                    DropdownMenuItem(text = { Text(provider?.let { "${it.name} · ${it.model}" } ?: "清除选择") },
+                        onClick = { expanded = false; onSelection(provider) })
+                }
+            }
+        }
+    }
+
+    private fun ReplyProfiles.Provider.isComplete() = hasCredentials && model.isNotBlank() &&
+        runCatching { protocol.endpoint(url, model) }.isSuccess
 
     @Composable
     private fun ProfileChoices(mode: ReplyProfiles.Mode, state: ReplyProfiles.State, changed: () -> Unit) {
@@ -139,28 +210,26 @@ internal object AIReplyAssistant {
             if (manual) SmartReplyClient.cancel(SmartReplyClient.Owner.MANUAL) else AIAutoReply.cancelPending()
             changed()
         }
-        Column {
-            AiRow(if (manual) "手动回复" else "AI 自动回复", MaterialSymbols.Outlined.Chat, modelLabel(state, mode)) {
-                expanded = true
-            }
+        Box {
+            ModelRow(if (manual) "手动回复" else "AI 自动回复", modelLabel(state, mode) +
+                if (chosen != null && !chosen.isComplete()) " · 配置不完整" else "",
+                if (manual) WcxIcons.MessagesSquare else MaterialSymbols.Outlined.Smart_toy,
+                compact = true, enabled = state.providers.isNotEmpty()) { expanded = true }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                AiHint("切换服务配置", Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                 state.providers.forEach { p ->
                     DropdownMenuItem(text = { Text("${p.name} · ${p.model}") }, onClick = {
                         update { ReplyProfiles.bind(mode, p.id) }
                     })
                 }
-            }
-        }
-        if (chosen != null) {
-            val options = (listOf(chosen.model) + chosen.options.favorites + chosen.models).filter(String::isNotBlank).distinct()
-            if (options.size > 1) {
-                var selecting by remember(selected) { mutableStateOf(false) }
-                Column {
-                    TextButton(onClick = { selecting = true }) { Text("切换此配置下的模型") }
-                    DropdownMenu(expanded = selecting, onDismissRequest = { selecting = false }) {
+                if (chosen != null) {
+                    val options = (listOf(chosen.model) + chosen.options.favorites + chosen.models)
+                        .filter(String::isNotBlank).distinct()
+                    if (options.size > 1) {
+                        HorizontalDivider()
+                        AiHint("切换「${chosen.name}」下的模型", Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                         options.forEach { model ->
                             DropdownMenuItem(text = { Text(model) }, onClick = {
-                                selecting = false
                                 update { ReplyProfiles.selectModel(mode, model) }
                             })
                         }
@@ -201,7 +270,7 @@ internal object AIReplyAssistant {
     private fun confirmDelete(context: ComponentActivity, profile: ReplyProfiles.Provider, deleted: () -> Unit) {
         showComposeDialog(context) {
             var error by remember { mutableStateOf<String?>(null) }
-            val state = remember { ReplyProfiles.read() }
+            val state = remember { ReplyProfiles.preview() }
             val usage = usageLabel(state, profile.id)
             AlertDialogContent(
                 title = { Text("删除模型配置") },
@@ -219,16 +288,6 @@ internal object AIReplyAssistant {
                     } catch (_: Exception) { error = "配置已变化或删除失败，请重新打开检查" }
                 }) { Text("确认删除") } },
                 dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            )
-        }
-    }
-
-    private fun editProfile(context: ComponentActivity, profile: ReplyProfiles.Provider?, state: ReplyProfiles.State, changed: () -> Unit) {
-        showComposeDialog(context) {
-            AiModelEditor(profile, profile?.let { usageLabel(state, it.id) },
-                onDelete = { if (profile != null) confirmDelete(context, profile) { changed(); onDismiss() } },
-                onDismiss = onDismiss,
-                onSaved = { changed(); onDismiss() },
             )
         }
     }

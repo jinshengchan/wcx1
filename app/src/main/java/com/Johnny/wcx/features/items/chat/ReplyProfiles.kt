@@ -24,7 +24,11 @@ internal object ReplyProfiles {
         WePrefs.getStringOrDef("${prefix}_api_key", "").trim(),
         WePrefs.getStringOrDef("${prefix}_model", "deepseek-flash").trim())
 
-    @Synchronized fun read(): State {
+    // Browsing an empty store must not commit a legacy migration.
+    @Synchronized fun preview(): State = load(migrateLegacy = false)
+    @Synchronized fun read(): State = load(migrateLegacy = true)
+
+    private fun load(migrateLegacy: Boolean): State {
         val saved = document
         if (saved.isEmpty()) {
             val manual = legacy("smart_reply", "manual", "原长按配置")
@@ -32,7 +36,7 @@ internal object ReplyProfiles {
             val same = manual.url == auto.url && manual.key == auto.key && manual.model == auto.model
             val state = State(if (same) listOf(manual.copy(name = "通用配置")) else listOf(manual, auto),
                 manual.id, if (same) manual.id else auto.id)
-            write(state)
+            if (migrateLegacy) write(state)
             return state
         }
         return try {

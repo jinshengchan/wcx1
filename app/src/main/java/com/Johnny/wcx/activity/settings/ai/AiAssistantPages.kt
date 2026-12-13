@@ -71,7 +71,7 @@ internal fun AiAssistantHelp() {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("模型", style = MaterialTheme.typography.titleSmall)
-        Text("总览、好友、群聊与总结支持左右滑动。打开「助手设置 → 模型配置」，新增服务配置。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
+        Text("总览、好友、群聊与总结支持左右滑动。打开「助手设置 → 模型管理」，点击「添加服务」。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
         Text("从微信使用", style = MaterialTheme.typography.titleSmall)
         Text("打开「聊天输入栏增强」，长按发送键或加号可查看聊天总结、待办、问答、群纪要、周报和跨会话工具。长按消息可润色、写备注、读图翻译或速读长消息。长按朋友圈可生成评论建议，并选择是否带上图片。")
         Text("总览可查看今日记录、好友事件和群摘要。在好友档案开启自动回复和「记录好友事件」后，新识别的约定会记入总览。")
@@ -98,7 +98,7 @@ internal fun AiAssistantSettings(
         }
         AiHeading("模型与回复", compact = true)
         AiPanel {
-            AiLink("模型配置", WcxIcons.Cpu, "工具与总结、好友档案、群聊摘要") { navigate(AiPage.MODELS) }
+            AiLink("模型管理", WcxIcons.Cpu, "添加服务，为回复、档案、摘要与工具选模型") { navigate(AiPage.MODELS) }
             AiDivider()
             if (enabled) {
                 AiLink("回复偏好", WcxIcons.SlidersHorizontal, "思考深度、输出上限、回复随机性", AiTint.PURPLE) {
@@ -291,7 +291,7 @@ internal fun AiAssistantReports(context: Context, account: String, showSchedule:
                     TextButton(onClick = { deleteReport(todayKey, current) }) { Text("删除总结") }
                 }
                 if (report.lastError.isNotBlank()) Text(report.lastError, color = MaterialTheme.colorScheme.error)
-                if (selection == null) AiHint("请在「助手设置 → 模型配置」选择工具与每日总结模型。")
+                if (selection == null) AiHint("请在「助手设置 → 模型管理」选择工具与每日总结模型。")
                 AiAction(if (current == null) "生成今天的总结" else "重新生成今天的总结",
                     Modifier.fillMaxWidth(), enabled = selection != null) {
                     showAiTool(context, AiTool.DAILY_REPORT, expectedAccount = account, onResult = { revision++ })

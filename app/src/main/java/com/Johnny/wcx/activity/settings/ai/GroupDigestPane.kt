@@ -362,7 +362,7 @@ private fun ColumnScope.GroupDigestDetail(
             if (message.isNotBlank()) WorkbenchStatus(message)
             if (running) WorkbenchStatus("正在生成摘要…")
             if (saved.lastError.isNotBlank() && !running) WorkbenchStatus(saved.lastError)
-            if (binding == null) WorkbenchStatus("请在「助手设置 → 模型配置」选择群聊摘要模型。")
+            if (binding == null) WorkbenchStatus("请在「助手设置 → 模型管理」选择群聊摘要模型。")
             AiHeading("最新摘要") { if (latest != null) AiHint(aiTimestamp(latest.createdAt, labelToday = true)) }
         }
         if (latest == null) item {
