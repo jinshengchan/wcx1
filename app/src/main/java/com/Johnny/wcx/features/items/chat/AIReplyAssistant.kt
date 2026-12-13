@@ -90,7 +90,15 @@ internal object AIReplyAssistant {
             return
         }
         when (page) {
-            ModelPage.Providers -> ModelProviderPicker { navigate(ModelPage.Add(it)) }
+            ModelPage.Providers -> if (state.providers.size < 8) {
+                ModelProviderPicker { navigate(ModelPage.Add(it)) }
+            } else {
+                // The registration lives in WCX, not in the eight API service slots.
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+                    AiHint("服务配置已达 8 份上限。OpenAI 的 ChatGPT 账号登录不占用配置名额。")
+                    ChatGptAccountPanel { SiwcEntry.open(context, it, AiConfig.isMasterEnabled) }
+                }
+            }
             is ModelPage.Add, is ModelPage.Edit -> {
                 val profile = if (page is ModelPage.Edit) {
                     state.providers.firstOrNull { it.id == page.id } ?: run {
@@ -106,13 +114,12 @@ internal object AIReplyAssistant {
                     onDismiss = { navigate(page.parent() ?: ModelPage.Overview) }, onSaved = ::finish)
             }
             ModelPage.Overview -> Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(vertical = 8.dp)) {
-                AiHint("先添加服务，再为各用途选模型。")
-                AiHeading("服务配置") {
+                AiHeading("服务配置", compact = true) {
                     androidx.compose.material3.TextButton(onClick = { navigate(ModelPage.Providers) },
-                        enabled = state.providers.size < 8, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.textButtonColors(containerColor = AiTint.GREEN.background,
                             contentColor = AiTint.GREEN.ink)) {
-                        Text(if (state.providers.size < 8) "＋ 添加服务" else "已达 8 份上限")
+                        Text("＋ 添加服务")
                     }
                 }
                 ModelCard {
@@ -124,53 +131,62 @@ internal object AIReplyAssistant {
                                 "免密钥" else "API Key") { navigate(ModelPage.Edit(provider.id)) }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                ModelCard {
-                    ModelRow("ChatGPT 账号", "独立授权与测试 · 仅长按手动回复",
-                        MaterialSymbols.Outlined.Open_in_new, compact = true) {
-                        SiwcEntry.open(context, SiwcEntry.Page.ACCOUNT, AiConfig.isMasterEnabled)
-                    }
+                // Read the three account choices as one snapshot. Never fold a changed
+                // or not-yet-ready account into a summary of the two global choices.
+                val accountProviders = remember(account, revision) {
+                    if (account.isNullOrBlank() || AiConfig.account() != account) null
+                    else purposes.map { (purpose, _) ->
+                        val id = AiConfig.providerId(purpose)
+                        state.providers.firstOrNull { it.id == id }
+                    }.takeIf { AiConfig.account() == account }
                 }
-                AiHeading("按用途分配模型")
-                ModelCard {
-                    AiHint("通用 · 各微信账号共用", Modifier.padding(start = 14.dp, top = 10.dp))
-                    ProfileChoices(ReplyProfiles.Mode.MANUAL, state) { revision++ }
-                    AiDivider(0.dp)
-                    ProfileChoices(ReplyProfiles.Mode.AUTO, state) { revision++ }
-                    AiDivider(0.dp)
-                    AiHint(if (account != null) "当前微信账号" else "请先进入微信主界面，等待账号就绪。",
-                        Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp))
-                    purposes.forEachIndexed { i, (purpose, label) ->
-                        if (i > 0) AiDivider(0.dp)
-                        val icon = when (purpose) {
-                            AiConfig.Purpose.FRIEND_PROFILE -> WcxIcons.Folder
-                            AiConfig.Purpose.GROUP_DIGEST -> WcxIcons.UsersRound
-                            else -> WcxIcons.ListChecks
-                        }
-                        val selected = remember(account, revision, purpose) {
-                            if (account == null) null else state.providers.firstOrNull { it.id == AiConfig.providerId(purpose) }
-                        }
-                        AccountChoice(label, icon, selected, state, account != null) { provider ->
-                            if (account != null) changeAiProvider(context, account, purpose, provider) {
-                                revision++
-                                when (purpose) {
-                                    AiConfig.Purpose.FRIEND_PROFILE -> AiAutoIncrementalScheduler.wake()
-                                    AiConfig.Purpose.GROUP_DIGEST -> GroupDigestScheduler.wake()
-                                    else -> AiDailyReport.wake()
+                val shared = if (accountProviders == null) null else commonModel(listOf(
+                    state.providers.firstOrNull { it.id == state.manual }?.let { it to state.manualModel.ifEmpty { it.model } },
+                    state.providers.firstOrNull { it.id == state.auto }?.let { it to state.autoModel.ifEmpty { it.model } },
+                ) + accountProviders.map { it?.let { p -> p to p.model } })
+                ModelAssignmentCard(shared, accountProviders != null) {
+                    ProfileChoices(ReplyProfiles.Mode.MANUAL, state, shared != null) { revision++ }
+                    AiDivider(55.dp)
+                    ProfileChoices(ReplyProfiles.Mode.AUTO, state, shared != null) { revision++ }
+                    key(account) {
+                        purposes.forEachIndexed { i, (purpose, label) ->
+                            AiDivider(55.dp)
+                            val icon = when (purpose) {
+                                AiConfig.Purpose.FRIEND_PROFILE -> WcxIcons.Folder
+                                AiConfig.Purpose.GROUP_DIGEST -> WcxIcons.UsersRound
+                                else -> WcxIcons.ListChecks
+                            }
+                            AccountChoice(label, icon, accountProviders?.get(i), state,
+                                accountProviders != null, shared != null) { provider ->
+                                if (account != null) changeAiProvider(context, account, purpose, provider) {
+                                    revision++
+                                    when (purpose) {
+                                        AiConfig.Purpose.FRIEND_PROFILE -> AiAutoIncrementalScheduler.wake()
+                                        AiConfig.Purpose.GROUP_DIGEST -> GroupDigestScheduler.wake()
+                                        else -> AiDailyReport.wake()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                AiHint("添加服务不会替换现有模型。点用途可单独更换配置。", Modifier.padding(top = 12.dp, bottom = 12.dp))
             }
         }
+    }
+
+    // Only condense genuinely identical, usable assignments. The user must still
+    // see unresolved, incomplete and overridden models individually.
+    private fun commonModel(choices: List<Pair<ReplyProfiles.Provider, String>?>): String? {
+        val (provider, model) = choices.firstOrNull() ?: return null
+        if (!provider.isComplete(model)) return null
+        return if (choices.all { it != null && it.first.id == provider.id && it.second == model })
+            "${provider.name} · $model" else null
     }
 
     @Composable
     private fun AccountChoice(
         label: String, icon: ImageVector, selected: ReplyProfiles.Provider?, state: ReplyProfiles.State,
-        ready: Boolean, onSelection: (ReplyProfiles.Provider?) -> Unit,
+        ready: Boolean, condensed: Boolean, onSelection: (ReplyProfiles.Provider?) -> Unit,
     ) {
         var expanded by remember(ready) { mutableStateOf(false) }
         val summary = when {
@@ -179,7 +195,8 @@ internal object AIReplyAssistant {
             else -> "${selected.name} · ${selected.model}" + if (selected.isComplete()) "" else " · 配置不完整"
         }
         Box {
-            ModelRow(label, summary, icon, compact = true, enabled = ready && state.providers.isNotEmpty()) {
+            ModelAssignmentRow(label, summary.takeUnless { condensed }, icon,
+                acrossAccounts = false, enabled = ready && state.providers.isNotEmpty()) {
                 expanded = true
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -191,11 +208,13 @@ internal object AIReplyAssistant {
         }
     }
 
-    private fun ReplyProfiles.Provider.isComplete() = hasCredentials && model.isNotBlank() &&
-        runCatching { protocol.endpoint(url, model) }.isSuccess
+    private fun ReplyProfiles.Provider.isComplete(candidate: String = model) =
+        hasCredentials && name.isNotBlank() && candidate.isNotBlank() && runCatching {
+            protocol.endpoint(url, candidate).isHttps || (key.isBlank() && options.headers.isBlank())
+        }.getOrDefault(false)
 
     @Composable
-    private fun ProfileChoices(mode: ReplyProfiles.Mode, state: ReplyProfiles.State, changed: () -> Unit) {
+    private fun ProfileChoices(mode: ReplyProfiles.Mode, state: ReplyProfiles.State, condensed: Boolean, changed: () -> Unit) {
         val manual = mode == ReplyProfiles.Mode.MANUAL
         val selected = if (manual) state.manual else state.auto
         val chosen = state.providers.firstOrNull { it.id == selected }
@@ -211,10 +230,12 @@ internal object AIReplyAssistant {
             changed()
         }
         Box {
-            ModelRow(if (manual) "手动回复" else "AI 自动回复", modelLabel(state, mode) +
-                if (chosen != null && !chosen.isComplete()) " · 配置不完整" else "",
+            val modelOverride = if (manual) state.manualModel else state.autoModel
+            val label = modelLabel(state, mode) +
+                if (chosen != null && !chosen.isComplete(modelOverride.ifEmpty { chosen.model })) " · 配置不完整" else ""
+            ModelAssignmentRow(if (manual) "手动回复" else "AI 自动回复", label.takeUnless { condensed },
                 if (manual) WcxIcons.MessagesSquare else MaterialSymbols.Outlined.Smart_toy,
-                compact = true, enabled = state.providers.isNotEmpty()) { expanded = true }
+                acrossAccounts = true, enabled = state.providers.isNotEmpty()) { expanded = true }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 AiHint("切换服务配置", Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                 state.providers.forEach { p ->

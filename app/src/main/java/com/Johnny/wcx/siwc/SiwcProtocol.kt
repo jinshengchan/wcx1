@@ -30,6 +30,8 @@ internal object SiwcProtocol {
     private val modelId = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,179}")
     private val hiddenControls = Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F\\u202A-\\u202E\\u2066-\\u2069]")
 
+    fun validModelId(value: String): Boolean = modelId.matches(value)
+
     fun validMessage(text: String): Boolean =
         text.isNotBlank() && text.length <= MAX_MESSAGE && !hiddenControls.containsMatchIn(text)
 
@@ -46,7 +48,7 @@ internal object SiwcProtocol {
         val result = catalog.mapNotNull {
             val model = it as? JsonObject ?: return@mapNotNull null
             if (model.string("visibility") != "list") return@mapNotNull null
-            val slug = model.string("slug")?.takeIf(modelId::matches) ?: return@mapNotNull null
+            val slug = model.string("slug")?.takeIf(::validModelId) ?: return@mapNotNull null
             val label = model.string("display_name")?.trim()?.takeIf {
                 it.length in 1..180 && '\n' !in it && '\r' !in it && validMessage(it)
             } ?: return@mapNotNull null
@@ -58,7 +60,7 @@ internal object SiwcProtocol {
 
     /** null means the fixed connectivity sample, never a default or cached chat. */
     fun payload(model: SiwcModel, selected: String?): String {
-        if (!modelId.matches(model.slug)) throw SiwcFailure(SiwcIssue.MODEL)
+        if (!validModelId(model.slug)) throw SiwcFailure(SiwcIssue.MODEL)
         if (selected != null && !validMessage(selected)) throw SiwcFailure(SiwcIssue.SIZE)
         return buildJsonObject {
             put("model", model.slug)

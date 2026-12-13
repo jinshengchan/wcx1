@@ -8,11 +8,13 @@ import android.security.keystore.KeyProperties
 import android.system.Os
 import android.util.AtomicFile
 import com.Johnny.wcx.constants.PackageNames
+import com.Johnny.wcx.siwc.SiwcProtocol
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -87,7 +89,36 @@ internal fun standalone(context: Context): Context {
 
 /** The only credential file. The no-backup directory also excludes device-to-device transfers. */
 internal class CredentialVault(context: Context) {
-    private val file = AtomicFile(File(standalone(context).noBackupFilesDir, "siwc-v1.bin"))
+    private val directory = standalone(context).noBackupFilesDir
+    private val file = AtomicFile(File(directory, "siwc-v1.bin"))
+
+    // #229 uses a strict Accounts decoder. Keep its credential bytes/schema untouched on save.
+    // Only the validated slug goes in the sidecar; never put a label, token or raw ID in its path.
+    private fun modelFile(scope: ByteArray) = AtomicFile(File(directory, "siwc-model-${scope.toHexString()}.bin"))
+
+    fun status(accounts: Accounts): SiwcAuth.Status {
+        val status = accounts.status()
+        if (!status.planEnabled) return status
+        return try {
+            val scope = accounts.modelScope()
+            val encrypted = modelFile(scope).readIfPresent() ?: return status
+            val clear = VaultCodec.decrypt(encrypted, key(false), scope)
+            val slug = try { clear.decodeToString() } finally { clear.fill(0) }
+            check(SiwcProtocol.validModelId(slug))
+            status.copy(defaultModel = slug)
+        } catch (_: Exception) {
+            // A damaged preference must neither lock out the user nor silently select a substitute.
+            status.copy(defaultUnreadable = true)
+        }
+    }
+
+    fun saveDefault(accounts: Accounts, slug: String) {
+        require(SiwcProtocol.validModelId(slug))
+        val scope = accounts.modelScope()
+        val clear = slug.encodeToByteArray()
+        val encrypted = try { VaultCodec.encrypt(clear, key(false), scope) } finally { clear.fill(0) }
+        modelFile(scope).writeAtomic(encrypted)
+    }
 
     private fun key(create: Boolean): SecretKey {
         val alias = "wcx.siwc.v1"
@@ -108,13 +139,15 @@ internal class CredentialVault(context: Context) {
         }
     }
 
+    private fun AtomicFile.readIfPresent(): ByteArray? = try {
+        readFully()
+    } catch (e: FileNotFoundException) {
+        if (baseFile.exists()) throw e
+        null
+    }
+
     fun read(): Accounts? {
-        val encrypted = try {
-            file.readFully()
-        } catch (e: FileNotFoundException) {
-            if (file.baseFile.exists()) throw e
-            return null
-        }
+        val encrypted = file.readIfPresent() ?: return null
         val clear = VaultCodec.decrypt(encrypted, key(false))
         return try {
             Json.decodeFromString<Accounts>(String(clear, Charsets.UTF_8))
@@ -126,33 +159,45 @@ internal class CredentialVault(context: Context) {
     fun write(accounts: Accounts) {
         val clear = Json.encodeToString(accounts).toByteArray()
         val encrypted = try { VaultCodec.encrypt(clear, key(true)) } finally { clear.fill(0) }
-        val stream = file.startWrite()
+        file.writeAtomic(encrypted)
+    }
+
+    private fun AtomicFile.writeAtomic(encrypted: ByteArray) {
+        val stream = startWrite()
         try {
             Os.fchmod(stream.fd, 0x180) // owner read/write only (0600)
             stream.write(encrypted)
             stream.fd.sync()
         } catch (e: Exception) {
-            file.failWrite(stream)
+            failWrite(stream)
             throw e
         }
-        file.finishWrite(stream)
+        finishWrite(stream)
         // Some AtomicFile implementations report a failed final rename only via a system log.
-        check(file.readFully().contentEquals(encrypted))
+        check(readFully().contentEquals(encrypted))
     }
 }
 
+// The random installation host salts the opaque key. Binding it as GCM AAD also rejects
+// credentials or preferences copied from a different registration, including the same label.
+internal fun Accounts.modelScope(): ByteArray {
+    val item = checkNotNull(active)
+    val parts = listOf("com.Johnny.wcx/siwc/model/v1", host, item.client, item.subject)
+    return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(parts).encodeToByteArray())
+}
+
 internal object VaultCodec {
-    private val aad = "com.Johnny.wcx/siwc/v1".toByteArray()
+    private val credentialAad = "com.Johnny.wcx/siwc/v1".toByteArray()
     private const val MODE = "AES/GCM/NoPadding"
 
-    fun encrypt(clear: ByteArray, key: SecretKey): ByteArray = Cipher.getInstance(MODE).run {
+    fun encrypt(clear: ByteArray, key: SecretKey, aad: ByteArray = credentialAad): ByteArray = Cipher.getInstance(MODE).run {
         init(Cipher.ENCRYPT_MODE, key)
         check(iv.size == 12)
         updateAAD(aad)
         iv + doFinal(clear)
     }
 
-    fun decrypt(encrypted: ByteArray, key: SecretKey): ByteArray = Cipher.getInstance(MODE).run {
+    fun decrypt(encrypted: ByteArray, key: SecretKey, aad: ByteArray = credentialAad): ByteArray = Cipher.getInstance(MODE).run {
         require(encrypted.size > 28)
         init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, encrypted, 0, 12))
         updateAAD(aad)

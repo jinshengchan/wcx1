@@ -180,7 +180,7 @@ class SiwcActivity : ComponentActivity() {
             return
         }
         if (action == SiwcAction.CANCEL) {
-            if (ui.busy != SiwcWork.LOGOUT) operation?.cancel()
+            if (ui.busy != SiwcWork.LOGOUT && ui.busy != SiwcWork.SAVE) operation?.cancel()
             return
         }
         if (operation != null || ui.welcome) return
@@ -197,13 +197,18 @@ class SiwcActivity : ComponentActivity() {
                 ui.notice = "已退出当前账号。"
             }
             SiwcAction.MODELS -> if (account?.signedIn == true && account.planEnabled) run(SiwcWork.MODELS) {
-                val previous = ui.selected
+                val priorChoice = ui.temporarySlug
                 ui.resetCatalog()
-                val catalog = confirmed(account) { SiwcTransport.models(it) }
-                ui.models = catalog
-                ui.selected = catalog.firstOrNull { it == previous } ?: catalog.first()
-                ui.limit = false
-                ui.notice = "连接成功 · " + catalog.size + " 个可用模型"
+                ui.applyCatalog(confirmed(account) { SiwcTransport.models(it) }, priorChoice)
+            }
+            SiwcAction.SAVE -> {
+                if (!ui.canSave || account == null) return
+                val model = ui.selected ?: return
+                val catalog = ui.models
+                run(SiwcWork.SAVE) {
+                    // Only the preference changed; keep this account's verified list and draft.
+                    ui.status = SiwcAuth.saveDefault(this, account, catalog, model)
+                }
             }
             SiwcAction.SAMPLE, SiwcAction.REPLY -> {
                 if (!ui.canGenerate || account == null) return

@@ -86,12 +86,13 @@ internal fun ModelCard(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun ModelRow(
-    title: String, subtitle: String, icon: ImageVector, badge: String? = null,
+    title: String, subtitle: String?, icon: ImageVector, badge: String? = null,
     compact: Boolean = false, enabled: Boolean = true, accent: Boolean = false, onClick: () -> Unit,
 ) {
     val color = if (compact || accent) AiTint.GREEN else AiTint.BLUE
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
-        .heightIn(min = if (compact) 62.dp else 69.dp).padding(horizontal = 14.dp, vertical = 9.dp),
+        .heightIn(min = if (subtitle == null) 48.dp else if (compact) 62.dp else 69.dp)
+        .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(if (compact) 30.dp else 36.dp).background(color.modelBackground, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center) {
@@ -99,9 +100,58 @@ internal fun ModelRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, fontSize = if (compact) 14.sp else 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, fontSize = if (compact) 12.sp else 13.sp, lineHeight = 18.sp, color = AiTone.hint)
+            if (subtitle != null)
+                Text(subtitle, fontSize = if (compact) 12.sp else 13.sp, lineHeight = 18.sp, color = AiTone.hint)
         }
         if (badge != null) ModelBadge(badge, AiTint.BLUE)
+        if (enabled) Icon(WcxIcons.ChevronRight, null, Modifier.size(16.dp), AiTone.hint)
+    }
+}
+
+@Composable
+internal fun ModelAssignmentCard(
+    shared: String?,
+    accountReady: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AiHeading("按用途分配模型", compact = true)
+    ModelCard {
+        if (shared != null) {
+            FlowRow(Modifier.fillMaxWidth().padding(12.dp, 12.dp, 12.dp, 7.dp)
+                .background(AiTint.GREEN.modelBackground, RoundedCornerShape(9.dp))
+                .padding(horizontal = 11.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+                horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                Text("当前均使用", fontSize = 11.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+                    color = AiTint.GREEN.modelInk)
+                Text(shared, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+            }
+        } else Spacer(Modifier.height(6.dp))
+        content()
+        Spacer(Modifier.height(8.dp))
+    }
+    Text(if (accountReady) "点任一用途可单独换模型，账号保存范围不变。" else "请先进入微信主界面，等待账号就绪。",
+        Modifier.padding(start = 3.dp, top = 10.dp, bottom = 10.dp),
+        fontSize = 11.sp, lineHeight = 17.sp, color = AiTone.hint)
+}
+
+@Composable
+internal fun ModelAssignmentRow(
+    title: String, detail: String?, icon: ImageVector, acrossAccounts: Boolean, enabled: Boolean, onClick: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        Box(Modifier.size(30.dp).background(AiTint.GREEN.modelBackground, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(19.dp), AiTint.GREEN.modelInk)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+            Text(if (acrossAccounts) "各账号共用" else "仅当前账号",
+                color = if (acrossAccounts) AiTint.BLUE.modelInk else AiTint.GREEN.modelInk,
+                fontSize = 10.sp, lineHeight = 15.sp)
+            if (detail != null) Text(detail, fontSize = 12.sp, lineHeight = 18.sp, color = AiTone.hint)
+        }
         if (enabled) Icon(WcxIcons.ChevronRight, null, Modifier.size(16.dp), AiTone.hint)
     }
 }
@@ -166,7 +216,7 @@ internal fun ChatGptAccountPanel(open: (SiwcEntry.Page) -> Unit) {
                     lineHeight = 19.sp, color = AiTone.hint)
             }
         }
-        detail("模型列表", "授权后点测试连接读取")
+        detail("默认模型", "测试连接后选择并保存")
         AiDivider(0.dp)
         detail("使用额度", "ChatGPT 套餐或点数")
         AiDivider(0.dp)
@@ -181,7 +231,7 @@ internal fun ChatGptAccountPanel(open: (SiwcEntry.Page) -> Unit) {
         OutlinedButton(onClick = { open(SiwcEntry.Page.CONNECTION) }, modifier = Modifier.weight(1f)) { Text("测试连接") }
         OutlinedButton(onClick = { open(SiwcEntry.Page.SAMPLE) }, modifier = Modifier.weight(1f)) { Text("发送测试消息") }
     }
-    AiHint("以上入口只打开独立页面。测试连接仅读取模型；发送测试消息需在该页单独确认。", Modifier.padding(top = 8.dp))
+    AiHint("测试连接后，选择模型并点「保存为默认模型」。仅保存在独立应用，测试消息需另行确认。", Modifier.padding(top = 8.dp))
     AiHint("开启 AI 助手和长按智能回复，长按普通文本选「ChatGPT 回复」。不影响原有模型和自动回复。", Modifier.padding(top = 8.dp))
 }
 

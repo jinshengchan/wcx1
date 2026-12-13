@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.WindowManager
+import com.Johnny.wcx.siwc.SiwcModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,8 @@ internal object SiwcAuth {
         val planEnabled: Boolean,
         val accountLabel: String? = null,
         private val revision: String? = null,
+        val defaultModel: String? = null,
+        val defaultUnreadable: Boolean = false,
     ) {
         override fun toString() = "Status(signedIn=$signedIn, planEnabled=$planEnabled)"
     }
@@ -49,7 +52,32 @@ internal object SiwcAuth {
 
     suspend fun status(context: Context): Status = withContext(Dispatchers.IO) {
         val vault = safe { CredentialVault(context) }
-        gate.withLock { safe { vault.read()?.status() ?: Status(false, false) } }
+        gate.withLock { safe { vault.read()?.let(vault::status) ?: Status(false, false) } }
+    }
+
+    /** Local preference only. Never refresh credentials or infer a model from a launch intent. */
+    suspend fun saveDefault(
+        context: Context,
+        expectedStatus: Status,
+        catalog: List<SiwcModel>,
+        selected: SiwcModel,
+    ): Status = exclusive(context) { vault ->
+        safe {
+            val accounts = vault.read() ?: throw Failure("请先登录 ChatGPT")
+            if (expectedStatus != vault.status(accounts)) throw Failure("账号或默认模型已变更，请重新测试连接")
+            val tokens = accounts.active?.tokens ?: throw Failure("请先登录 ChatGPT")
+            if (!tokens.planEnabled || tokens.expiresAt <= System.currentTimeMillis() / 1000L)
+                throw Failure("授权已变更或过期，请重新测试连接")
+            if (selected !in catalog) throw Failure("请重新测试连接并选择可用模型")
+            currentCoroutineContext().ensureActive()
+            if (signingOut.get()) throw Failure("正在退出登录")
+            try {
+                vault.saveDefault(accounts, selected.slug)
+            } catch (_: Exception) {
+                throw Failure("未能确认默认模型已保存，请检查设备存储并重试")
+            }
+            expectedStatus.copy(defaultModel = selected.slug, defaultUnreadable = false)
+        }
     }
 
     suspend fun signIn(activity: Activity): Status = exclusive(activity) { vault ->
@@ -78,7 +106,7 @@ internal object SiwcAuth {
                 verified.client, verified.subject, checkNotNull(verified.tokens), verified.maskedEmail
             )
             vault.write(next)
-            next.status()
+            vault.status(next)
         }
     }
 
@@ -91,7 +119,9 @@ internal object SiwcAuth {
                 safe {
                     pending = null
                     val accounts = vault.read() ?: return@safe
-                    if (expectedStatus != accounts.status()) throw Failure("登录状态已变更，请重新确认")
+                    // A preference saved on another screen must never block a valid logout.
+                    if (expectedStatus.copy(defaultModel = null, defaultUnreadable = false) != accounts.status())
+                        throw Failure("登录状态已变更，请重新确认")
                     val selected = accounts.active ?: return@safe
                     if (selected.tokens == null) return@safe
                     val confirmed = try {
@@ -115,8 +145,8 @@ internal object SiwcAuth {
     ): T = exclusive(context) { vault ->
         val token = safe {
             val accounts = vault.read() ?: throw Failure("请先登录 ChatGPT")
-            if (expectedStatus != accounts.status()) {
-                throw Failure("登录状态已变更，请重新确认")
+            if (expectedStatus != vault.status(accounts)) {
+                throw Failure("账号或默认模型已变更，请重新测试连接")
             }
             val selected = accounts.active ?: throw Failure("请先登录 ChatGPT")
             var tokens = selected.tokens ?: throw Failure("请先登录 ChatGPT")
