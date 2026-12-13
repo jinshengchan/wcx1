@@ -37,6 +37,7 @@ import h.Hchat.hooks.items.script.ScriptPluginRuntime
 import h.Hchat.hooks.items.script.ScriptPluginSettings
 import h.Hchat.hooks.items.script.market.PluginMarketSettings
 import h.Hchat.preferences.HchatStorage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,7 +45,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 进入即检测；修复只能由详情动作或完整报告中的二次确认触发。 */
+/** 进入即检测；批量修复需要二次确认。 */
 @Composable
 fun ModuleHealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -53,6 +54,7 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
     var lastScan by remember { mutableStateOf("尚未检测") }
     var scanDurationMs by remember { mutableStateOf(0L) }
     var progress by remember { mutableStateOf<HealthProgress?>(null) }
+    var showScanDialog by remember { mutableStateOf(false) }
 
     suspend fun collect(title: String, steps: List<HealthStep>): List<HealthItem> {
         val collected = mutableListOf<HealthItem>()
@@ -72,8 +74,9 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
     }
 
     // Claim the run synchronously. A second tap cannot start an overlapping repair or scan.
-    fun scan(repair: Boolean = false, item: HealthItem? = null) {
+    fun scan(repair: Boolean = false, item: HealthItem? = null, manual: Boolean = false) {
         if (progress != null) return
+        showScanDialog = manual
         progress = HealthProgress("正在检测", "准备中…")
         scope.launch {
             try {
@@ -86,12 +89,19 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
                 }
                 val repairLog = if (repair) collect("一键修复", moduleRepairSteps(context)) else null
                 val startedAt = android.os.SystemClock.elapsedRealtime()
-                val snapshot = collect("模块自检", moduleHealthSteps(context))
+                val snapshot = collect(if (manual) "正在检测" else "模块自检", moduleHealthSteps(context))
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                if (manual) {
+                    progress = HealthProgress("正在检测", "检测完成", 1f)
+                    // Give a near-instant scan a visible acknowledgment without slowing each step.
+                    delay((550L - elapsed).coerceAtLeast(160L))
+                }
                 items = snapshot
-                scanDurationMs = android.os.SystemClock.elapsedRealtime() - startedAt
+                scanDurationMs = elapsed
                 lastScan = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                 if (repairLog != null) showReportDialog(context, "一键修复结果", repairLog, snapshot)
             } finally {
+                showScanDialog = false
                 progress = null
             }
         }
@@ -110,10 +120,11 @@ fun ModuleHealthScreen(onBack: () -> Unit) {
             lastScan = lastScan,
             durationMs = scanDurationMs,
             onBack = onBack,
-            onRescan = { scan() },
+            onRescan = { scan(manual = true) },
             onRepair = { scan(repair = true) },
             onAction = { scan(item = it) },
             onCopy = { title, body -> copyHealthText(context, title, body) },
+            showScanDialog = showScanDialog,
         )
     }
 }

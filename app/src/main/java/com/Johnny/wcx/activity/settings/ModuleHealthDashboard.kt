@@ -1,6 +1,5 @@
 package com.Johnny.wcx.activity.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,16 +17,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.Johnny.wcx.ui.dashboard.*
 
 /** "未启用"是用户选择，不是故障。正常的空插件列表也可以带 inactive=true；优先认 ok。 */
@@ -70,8 +70,6 @@ internal enum class HealthStatus(val label: String, val tile: Tile) {
 
 internal data class HealthProgress(val title: String, val step: String = "", val fraction: Float = 0f)
 
-private const val MAX_VISIBLE_FAILURES = 4
-
 private fun List<HealthItem>.copyText(): String = joinToString("\n") {
     "${it.status.label} · ${it.label}：${it.value}"
 }
@@ -89,9 +87,9 @@ internal fun ModuleHealthDashboard(
     onRepair: () -> Unit,
     onAction: (HealthItem) -> Unit,
     onCopy: (String, String) -> Unit,
+    showScanDialog: Boolean = false,
 ) {
-    var full by remember { mutableStateOf(false) }
-    var filter by remember(results) { mutableStateOf<HealthStatus?>(null) }
+    var expanded by remember(results) { mutableStateOf<HealthStatus?>(null) }
     var detail by remember(results, progress != null) { mutableStateOf<HealthItem?>(null) }
     var confirming by remember(results, progress != null) { mutableStateOf(false) }
     val outcomes = results.orEmpty()
@@ -110,31 +108,20 @@ internal fun ModuleHealthDashboard(
         passed == 0 -> "暂无已启用的检测项"
         else -> "检测通过"
     }
-    val filtered = remember(outcomes, filter) {
-        if (filter == null) outcomes else outcomes.filter { it.status == filter }
-    }
-    val groups = remember(filtered) { filtered.groupBy { it.section } }
-    fun back() {
-        when {
-            filter != null -> filter = null
-            full -> full = false
-            else -> onBack()
-        }
-    }
-    BackHandler(enabled = full, onBack = ::back)
+    val grouped = remember(outcomes) { outcomes.groupBy { it.status } }
     Box(
         Modifier.fillMaxSize().background(Dashboard.canvas).windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-            DashboardHeader(if (full) "完整报告" else "模块自检", onBack = ::back) {
-                if (full && progress == null && filtered.isNotEmpty()) {
+            DashboardHeader("模块自检", onBack = onBack) {
+                if (progress == null && outcomes.isNotEmpty()) {
                     DashboardButton(WcxIcons.FileText, "复制检测结果", {
-                        onCopy(filter?.label ?: "模块自检", filtered.copyText())
+                        onCopy("模块自检", outcomes.copyText())
                     })
                 }
             }
-            key(full, filter, progress != null) {
+            key(progress != null) {
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
@@ -160,7 +147,7 @@ internal fun ModuleHealthDashboard(
                                     "${(ratio * 100).toInt()}%  ${progress.step}",
                                     color = Dashboard.muted, fontSize = 13.sp, lineHeight = 19.sp,
                                 )
-                            } else if (full) {
+                            } else if (results != null) {
                                 Text(
                                     "微信 $wechatVersion · WCX1 $moduleVersion",
                                     Modifier.padding(top = 4.dp), color = Dashboard.muted, fontSize = 12.sp,
@@ -170,12 +157,9 @@ internal fun ModuleHealthDashboard(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     counts.forEach { (status, count) ->
-                                        val active = filter == status
                                         Column(
                                             Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                                .background(if (active) status.tile.fill else Dashboard.canvas)
-                                                .semantics { selected = active }
-                                                .clickable(role = Role.Button) { filter = if (active) null else status }
+                                                .background(Dashboard.canvas)
                                                 .padding(vertical = 8.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
@@ -198,41 +182,39 @@ internal fun ModuleHealthDashboard(
                                 Modifier.padding(top = 12.dp).fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                HealthButton("重新检测", Modifier.weight(1f), WcxIcons.RefreshCcw, true, onRescan)
-                                if (!full) {
-                                    HealthButton("查看完整报告", Modifier.weight(1f)) { full = true }
-                                } else {
+                                HealthButton("一键检测", Modifier.weight(1f), WcxIcons.RefreshCcw, true, onRescan)
+                                if (failures.isNotEmpty()) {
                                     HealthButton("一键修复", Modifier.weight(1f)) { confirming = true }
                                 }
                             }
                         }
-                        if (full) {
-                            item {
-                                DashboardSection(
-                                    "${filter?.label ?: "全部检测项"} · ${filtered.size}",
-                                    action = if (filter != null) "显示全部" else null, onAction = { filter = null },
-                                )
-                            }
-                            groups.forEach { (section, group) ->
-                                item {
-                                    Text(section, Modifier.padding(start = 3.dp, bottom = 8.dp, top = 8.dp),
-                                        color = Dashboard.muted, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                }
-                                itemsIndexed(group) { index, item ->
-                                    HealthRow(item, index, group.size, compact = false) { detail = item }
-                                }
-                            }
-                        } else if (failures.isNotEmpty()) {
+                        if (failures.isNotEmpty()) {
                             item { DashboardSection("需要处理") }
-                            val visible = failures.take(MAX_VISIBLE_FAILURES)
-                            itemsIndexed(visible) { index, item ->
-                                HealthRow(item, index, visible.size, compact = true) { detail = item }
+                            itemsIndexed(failures) { index, item ->
+                                HealthRow(item, index, failures.size, compact = true) { detail = item }
                             }
-                            if (failures.size > visible.size) {
-                                item {
-                                    HealthButton("查看全部 ${failures.size} 项异常", Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                                        filter = HealthStatus.Fail
-                                        full = true
+                        }
+                        val remaining = listOf(HealthStatus.Pass, HealthStatus.Off)
+                            .filter { grouped[it].orEmpty().isNotEmpty() }
+                        if (remaining.isNotEmpty()) {
+                            item { DashboardSection("其余检测项") }
+                            remaining.forEach { status ->
+                                val sectionItems = grouped[status].orEmpty()
+                                val opened = expanded == status
+                                item(key = "group-${status.name}") {
+                                    HealthGroupRow(status, sectionItems.size, opened) {
+                                        expanded = if (opened) null else status
+                                    }
+                                }
+                                if (opened) {
+                                    sectionItems.groupBy { it.section }.forEach { (section, group) ->
+                                        item {
+                                            Text(section, Modifier.padding(start = 3.dp, bottom = 8.dp, top = 8.dp),
+                                                color = Dashboard.muted, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                        }
+                                        itemsIndexed(group) { index, item ->
+                                            HealthRow(item, index, group.size, compact = false) { detail = item }
+                                        }
                                     }
                                 }
                             }
@@ -242,6 +224,7 @@ internal fun ModuleHealthDashboard(
             }
         }
     }
+    if (showScanDialog && progress != null) HealthScanDialog(progress)
     detail?.let { item ->
         HealthSheet(onDismiss = { detail = null }) {
             HealthLabel(item)
@@ -280,6 +263,51 @@ internal fun ModuleHealthDashboard(
             }
             HealthButton("取消", Modifier.fillMaxWidth()) { confirming = false }
         }
+    }
+}
+
+@Composable
+private fun HealthScanDialog(progress: HealthProgress) {
+    val ratio = progress.fraction.coerceIn(0f, 1f)
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+    ) {
+        Column(
+            Modifier.widthIn(max = 384.dp).fillMaxWidth()
+                .background(Dashboard.card, RoundedCornerShape(20.dp)).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(progress.title, color = Dashboard.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(progress.step, color = Dashboard.muted, fontSize = 14.sp, lineHeight = 20.sp)
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { ratio }, modifier = Modifier.fillMaxWidth(),
+                color = Dashboard.accent, trackColor = Dashboard.track,
+            )
+            Text("${(ratio * 100).toInt()}%", color = Dashboard.muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun HealthGroupRow(status: HealthStatus, count: Int, opened: Boolean, onClick: () -> Unit) {
+    val name = if (status == HealthStatus.Pass) "正常项目" else "未启用项目"
+    val shape = RoundedCornerShape(13.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(shape).background(Dashboard.card)
+            .clickable(role = Role.Button, onClickLabel = if (opened) "收起$name" else "展开$name", onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        DashboardTile(if (status == HealthStatus.Pass) WcxIcons.CircleCheck else WcxIcons.LayoutGrid, status.tile)
+        Column(Modifier.weight(1f)) {
+            Text(name, color = Dashboard.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (status == HealthStatus.Pass) "按原分类查看检测明细" else "未开启的功能，不计为异常",
+                color = Dashboard.muted, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        Text("$count 项", color = status.tile.tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Icon(WcxIcons.ChevronRight, null, Modifier.size(16.dp).rotate(if (opened) 90f else 0f), tint = Dashboard.muted)
     }
 }
 
