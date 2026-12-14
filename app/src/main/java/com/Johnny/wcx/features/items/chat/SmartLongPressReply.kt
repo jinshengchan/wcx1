@@ -71,14 +71,13 @@ import kotlinx.coroutines.withContext
 @Feature(
     name = "长按智能回复",
     categories = ["聊天"],
-    description = "长按消息选择「智能回复」使用配置的模型，或选择「ChatGPT 回复」单独授权并确认生成草稿。"
+    description = "长按消息选择「智能回复」，使用已分配的手动回复模型生成草稿。"
 )
 object SmartLongPressReply : ClickableFeature(),
     WeChatMessageContextMenuApi.IMenuItemsProvider {
 
     private const val TAG = "SmartLongPressReply"
     private const val MENU_ITEM_ID = 777026
-    private const val CHATGPT_MENU_ITEM_ID = 777076
 
     private val generating = AtomicBoolean(false)
 
@@ -120,19 +119,24 @@ object SmartLongPressReply : ClickableFeature(),
                 "智能回复",
                 SendIcon,
                 MaterialSymbols.Outlined.Send,
-                isSupported = { msgInfo -> AiConfig.isMasterEnabled && configuredEnabled && msgInfo.type?.isText == true },
-                multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Unsupported,
-            ) { view, chattingContext, msgInfo ->
-                if (AiConfig.isMasterEnabled && configuredEnabled) startSmartReply(view, chattingContext, msgInfo)
-            },
-            // A separate, explicit choice. Do not open the existing API-based auto-generating dialog.
-            // isText also includes quoted XML payloads; accept plain text only, without history.
-            WeChatMessageContextMenuApi.MenuItem(
-                CHATGPT_MENU_ITEM_ID, "ChatGPT 回复", SendIcon, MaterialSymbols.Outlined.Send,
-                isSupported = { AiConfig.isMasterEnabled && configuredEnabled && it.typeCode == 1 },
+                isSupported = { msg ->
+                    // Menu items are cached. Read the route on demand, not on feature startup.
+                    // isText includes quoted XML, which must never reach the standalone app.
+                    AiConfig.isMasterEnabled && configuredEnabled && msg.type?.isText == true &&
+                        (msg.typeCode == 1 || !ReplyProfiles.preview().manualChatGpt)
+                },
                 multiSelect = WeChatMessageContextMenuApi.MultiSelectSupport.Unsupported,
             ) { view, chat, msg ->
-                if (view.isAttachedToWindow && AiConfig.isMasterEnabled && configuredEnabled && msg.typeCode == 1) {
+                if (!view.isAttachedToWindow || !AiConfig.isMasterEnabled || !configuredEnabled ||
+                    msg.type?.isText != true) return@MenuItem
+                val state = ReplyProfiles.read()
+                if (state.damaged) {
+                    showToast(view.context, "模型配置读取失败，请检查手动回复模型")
+                } else if (state.manualChatGpt) {
+                    if (msg.typeCode != 1) {
+                        showToast(view.context, "ChatGPT 账号仅支持普通文本消息")
+                        return@MenuItem
+                    }
                     try {
                         val text = if (msg.isInGroupChat && !msg.isSelfSender) ReplySpeakers.body(msg.content)
                             else msg.content
@@ -140,6 +144,8 @@ object SmartLongPressReply : ClickableFeature(),
                     } catch (_: Exception) {
                         showToast(view.context, "无法读取这条消息，请重试")
                     }
+                } else {
+                    startSmartReply(view, chat, msg, ReplyProfiles.provider(ReplyProfiles.Mode.MANUAL, state))
                 }
             },
         )
@@ -185,12 +191,12 @@ object SmartLongPressReply : ClickableFeature(),
         view: View,
         chattingContext: WeChatMessageContextMenuApi.ChattingContext,
         msgInfo: MessageInfo,
+        provider: ReplyProfiles.Provider,
     ) {
         val context = view.context
         val source = WeakReference(view)
         val input = WeakReference(findInput(chattingContext.activity.window.decorView))
         // Snapshot preferences and selected message before background work.
-        val provider = ReplyProfiles.provider(ReplyProfiles.Mode.MANUAL)
         val config = ReplyConfig(provider, count.coerceIn(1, 6),
             contextEnabled, contextCount.coerceIn(1, 20),
             if (styleIndex == 6) customStylePrompt.ifBlank { "自然得体的回复" }
@@ -252,7 +258,7 @@ object SmartLongPressReply : ClickableFeature(),
                                 itemsIndexed(replies) { _, reply ->
                                     ListItem(
                                         modifier = Modifier.clickable {
-                                            if (!configuredEnabled) {
+                                            if (!AiConfig.isMasterEnabled || !configuredEnabled) {
                                                 showToast(context, "功能已关闭")
                                                 onDismiss()
                                                 return@clickable
@@ -397,7 +403,7 @@ object SmartLongPressReply : ClickableFeature(),
                 title = { Text("长按智能回复 设置") },
                 text = {
                     DefaultColumn(scrollable = true) {
-                        Text("以下设置仅用于「智能回复」。另一个长按入口「ChatGPT 回复」只使用选中的普通文本，不附加上下文。")
+                        Text("以下设置仅适用于 API 服务。使用 ChatGPT 账号时只提交所选普通文本，不附加上下文。")
                         OutlinedTextField(
                             value = cnt,
                             onValueChange = { cnt = it.filter { c -> c.isDigit() } },

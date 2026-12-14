@@ -27,6 +27,7 @@ import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.android.showToast
 
 internal object AIReplyAssistant {
+    private const val CHATGPT_DEFAULT = "ChatGPT 账号 · 默认模型"
     private val purposes = listOf(
         AiConfig.Purpose.FRIEND_PROFILE to "好友档案、建议与档案自动回复",
         AiConfig.Purpose.GROUP_DIGEST to "群聊摘要",
@@ -40,7 +41,7 @@ internal object AIReplyAssistant {
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (state.damaged) Text("模型配置读取失败，已暂停 AI 请求。", color = MaterialTheme.colorScheme.error)
             AiSection("手动回复") {
-                ReplyToggle(context, SmartLongPressReply, "长按智能回复", "智能回复可填入草稿；ChatGPT 回复需单独确认并复制")
+                ReplyToggle(context, SmartLongPressReply, "长按智能回复", "长按消息选「智能回复」。使用 ChatGPT 账号时，需在 WCX1 确认并复制草稿。")
                 AiRow("回复模型", MaterialSymbols.Outlined.Cloud, modelLabel(state, ReplyProfiles.Mode.MANUAL), models)
                 AiRow("候选数量、风格与上下文", MaterialSymbols.Outlined.Tune) {
                     SmartLongPressReply.onClick(context)
@@ -70,6 +71,7 @@ internal object AIReplyAssistant {
 
     private fun modelLabel(state: ReplyProfiles.State, mode: ReplyProfiles.Mode): String {
         val manual = mode == ReplyProfiles.Mode.MANUAL
+        if (manual && state.manualChatGpt) return CHATGPT_DEFAULT
         val id = if (manual) state.manual else state.auto
         val provider = state.providers.firstOrNull { it.id == id } ?: return "未选择模型"
         val model = if (manual) state.manualModel else state.autoModel
@@ -123,7 +125,7 @@ internal object AIReplyAssistant {
                     }
                 }
                 ModelCard {
-                    if (state.providers.isEmpty()) AiHint("还没有服务，点击「添加服务」开始。", Modifier.padding(16.dp))
+                    if (state.providers.isEmpty()) AiHint("还没有 API 服务。ChatGPT 账号可在下方「手动回复」中选择。", Modifier.padding(16.dp))
                     state.providers.forEachIndexed { index, provider ->
                         if (index > 0) AiDivider(0.dp)
                         ModelRow(provider.name, "默认模型：" + provider.model, MaterialSymbols.Outlined.Key,
@@ -235,9 +237,16 @@ internal object AIReplyAssistant {
                 if (chosen != null && !chosen.isComplete(modelOverride.ifEmpty { chosen.model })) " · 配置不完整" else ""
             ModelAssignmentRow(if (manual) "手动回复" else "AI 自动回复", label.takeUnless { condensed },
                 if (manual) WcxIcons.MessagesSquare else MaterialSymbols.Outlined.Smart_toy,
-                acrossAccounts = true, enabled = state.providers.isNotEmpty()) { expanded = true }
+                acrossAccounts = true, enabled = manual || state.providers.isNotEmpty()) { expanded = true }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 AiHint("切换服务配置", Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                if (manual) {
+                    // The encrypted account/default can predate this version. Offer the route
+                    // even with zero API providers, without guessing or mirroring login state.
+                    DropdownMenuItem(text = { Text(CHATGPT_DEFAULT) },
+                        trailingIcon = { ModelBadge("需确认", AiTint.GREEN) },
+                        onClick = { update { ReplyProfiles.bindManualChatGpt() } })
+                }
                 state.providers.forEach { p ->
                     DropdownMenuItem(text = { Text("${p.name} · ${p.model}") }, onClick = {
                         update { ReplyProfiles.bind(mode, p.id) }

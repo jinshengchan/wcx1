@@ -232,7 +232,7 @@ internal fun ChatGptAccountPanel(open: (SiwcEntry.Page) -> Unit) {
         OutlinedButton(onClick = { open(SiwcEntry.Page.SAMPLE) }, modifier = Modifier.weight(1f)) { Text("发送测试消息") }
     }
     AiHint("测试连接后，选择模型并点「保存为默认模型」。仅保存在独立应用，测试消息需另行确认。", Modifier.padding(top = 8.dp))
-    AiHint("开启 AI 助手和长按智能回复，长按普通文本选「ChatGPT 回复」。不影响原有模型和自动回复。", Modifier.padding(top = 8.dp))
+    AiHint("保存默认模型后，在「模型管理 → 手动回复」选择「ChatGPT 账号」，长按普通文本点「智能回复」。", Modifier.padding(top = 8.dp))
 }
 
 @Composable

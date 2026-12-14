@@ -300,7 +300,7 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                         if (!ui.enabled) hint("AI 助手已关闭。请开启后重新进入此页。")
                         OutlinedButton(onClick = { action(SiwcAction.SAMPLE) }, enabled = ui.canGenerate,
                             modifier = full, shape = shape) { Text("发送测试消息") }
-                        hint("长按微信普通文本，选择「ChatGPT 回复」可确认生成草稿。需开启 AI 助手和长按智能回复。")
+                        hint("在「模型管理 → 手动回复」选择「ChatGPT 账号」，再长按微信普通文本点「智能回复」。需开启 AI 助手和长按智能回复。")
                     }
                 }
             }

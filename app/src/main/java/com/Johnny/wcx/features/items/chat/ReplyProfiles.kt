@@ -16,7 +16,7 @@ internal object ReplyProfiles {
         val hasCredentials: Boolean get() = key.isNotBlank() || protocol == AiWireProtocol.OLLAMA
     }
     data class State(val providers: List<Provider>, val manual: String, val auto: String, val damaged: Boolean = false,
-        val manualModel: String = "", val autoModel: String = "")
+        val manualModel: String = "", val autoModel: String = "", val manualChatGpt: Boolean = false)
     private var document by prefOption("ai_reply_profiles_v1", "")
 
     private fun legacy(prefix: String, id: String, name: String) = Provider(id, name,
@@ -56,17 +56,23 @@ internal object ReplyProfiles {
             check(providers.all { it.id.isNotBlank() } && providers.map { it.id }.distinct().size == providers.size)
             check((manual.isEmpty() || providers.any { it.id == manual }) &&
                 (auto.isEmpty() || providers.any { it.id == auto }))
-            State(providers, manual, auto,
-                manualModel = obj["manualModel"]?.jsonPrimitive?.content.orEmpty(),
-                autoModel = obj["autoModel"]?.jsonPrimitive?.content.orEmpty())
+            // Older documents have no route flag. Keep both API fields empty when the
+            // standalone route is selected, so even an older app cannot use a stale API key.
+            val manualChatGpt = obj["manualChatGpt"]?.jsonPrimitive?.let {
+                check(!it.isString)
+                it.boolean
+            } ?: false
+            val manualModel = obj["manualModel"]?.jsonPrimitive?.content.orEmpty()
+            check(!manualChatGpt || (manual.isEmpty() && manualModel.isEmpty()))
+            State(providers, manual, auto, manualModel = manualModel,
+                autoModel = obj["autoModel"]?.jsonPrimitive?.content.orEmpty(), manualChatGpt = manualChatGpt)
         } catch (_: Exception) {
             // Fail closed; do not replace damaged/future-version data or silently fall back to an old key.
             State(emptyList(), "", "", damaged = true)
         }
     }
 
-    fun provider(mode: Mode): Provider {
-        val state = read()
+    fun provider(mode: Mode, state: State = read()): Provider {
         val id = if (mode == Mode.MANUAL) state.manual else state.auto
         val model = if (mode == Mode.MANUAL) state.manualModel else state.autoModel
         return state.providers.firstOrNull { it.id == id }?.let { if (model.isEmpty()) it else it.copy(model = model) } ?: Provider("", if (state.damaged) "配置不可用" else "未选择模型配置", "", "", "")
@@ -76,7 +82,15 @@ internal object ReplyProfiles {
         val state = read()
         require(!state.damaged && state.providers.any { it.id == id })
         if ((if (mode == Mode.MANUAL) state.manual else state.auto) == id) return
-        write(if (mode == Mode.MANUAL) state.copy(manual = id, manualModel = "") else state.copy(auto = id, autoModel = ""))
+        write(if (mode == Mode.MANUAL) state.copy(manual = id, manualModel = "", manualChatGpt = false)
+            else state.copy(auto = id, autoModel = ""))
+    }
+
+    /** A manual-only route, not a ninth API provider. WCX alone resolves the signed-in default. */
+    @Synchronized fun bindManualChatGpt() {
+        val state = preview()
+        require(!state.damaged)
+        if (!state.manualChatGpt) write(state.copy(manual = "", manualModel = "", manualChatGpt = true))
     }
 
     @Synchronized fun save(id: String?, name: String, url: String, key: String, model: String, models: List<String>? = null,
@@ -128,6 +142,7 @@ internal object ReplyProfiles {
         document = buildJsonObject {
             put("version", 1)
             put("manual", state.manual); put("auto", state.auto)
+            if (state.manualChatGpt) put("manualChatGpt", true)
             put("manualModel", state.manualModel); put("autoModel", state.autoModel)
             putJsonArray("providers") {
                 state.providers.forEach { p -> addJsonObject {
