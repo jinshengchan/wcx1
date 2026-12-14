@@ -35,6 +35,9 @@ import com.Johnny.wcx.ai.AiProfileSummary
 import com.Johnny.wcx.ai.AiTodaySummary
 import com.Johnny.wcx.ai.group.GroupDigestSummary
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiForegroundText
+import com.Johnny.wcx.siwc.SiwcTextTask
+import com.Johnny.wcx.siwc.SiwcUse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -150,7 +153,12 @@ private fun TodayOverview(context: Context, account: String) {
     var loaded by remember(account) { mutableStateOf(false) }
     var generating by remember(account) { mutableStateOf(false) }
     var error by remember(account) { mutableStateOf("") }
-    val today by produceState<AiTodaySummary.Source?>(null, account, revision) {
+    val route = AiConfig.manualRoute(SiwcUse.DAILY_REPORT, account)
+    val chatGpt = route?.kind == AiConfig.ManualKind.CHATGPT
+    val today by produceState<AiTodaySummary.Source?>(null, account, revision, route) {
+        value = null
+        loaded = false
+        if (route == null || chatGpt) return@produceState
         while (true) {
             value = withContext(Dispatchers.IO) { AiTodaySummary.read(account) }
             loaded = true
@@ -160,6 +168,13 @@ private fun TodayOverview(context: Context, account: String) {
     val source = today
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when {
+            chatGpt -> {
+                WorkbenchStatus("只整理你提供的文字，不读取或写回今日记录。")
+                TextButton(onClick = { AiForegroundText.open(context, account, SiwcTextTask.DAILY_REPORT) }) {
+                    Text("用 ChatGPT 整理今天")
+                }
+            }
+            route == null -> WorkbenchStatus("请重新检查即时每日总结的模型。")
             !loaded -> WorkbenchStatus("正在读取今日记录…")
             source == null -> WorkbenchStatus("今天还没有记录。")
             else -> {
@@ -169,7 +184,7 @@ private fun TodayOverview(context: Context, account: String) {
                     Text(cached)
                 } else {
                     source.preview.forEach { WorkbenchStatus(it) }
-                    val model = AiConfig.selection(AiConfig.Purpose.TOOLS)?.takeIf { it.account == account }
+                    val model = AiConfig.selection(AiConfig.Purpose.TOOLS, SiwcUse.DAILY_REPORT)?.takeIf { it.account == account }
                     if (model != null) TextButton(enabled = !generating, onClick = {
                         confirmAiAction(
                             context, "整理今日记录",
@@ -181,7 +196,7 @@ private fun TodayOverview(context: Context, account: String) {
                             scope.launch {
                                 try {
                                     withContext(Dispatchers.IO) {
-                                        val binding = checkNotNull(AiConfig.capture(AiConfig.Purpose.TOOLS)?.takeIf {
+                                        val binding = checkNotNull(AiConfig.capture(AiConfig.Purpose.TOOLS, SiwcUse.DAILY_REPORT)?.takeIf {
                                             it.id == model.id && it.account == account
                                         }) { "微信账号或模型已变化，请重新确认" }
                                         AiTodaySummary.generate(source, binding)

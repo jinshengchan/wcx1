@@ -79,7 +79,10 @@ internal object SmartReplyClient {
             }
             .build()
     }
-    enum class Owner { MANUAL, AUTO, MODELS, TEST, FRIEND_ARCHIVE, FRIEND_SUGGEST, FRIEND_AUTO_REPLY, GROUP_DIGEST, TOOLS, TRANSLATION }
+    enum class Owner {
+        MANUAL, AUTO, MODELS, TEST, FRIEND_ARCHIVE, FRIEND_SUGGEST, FRIEND_AUTO_REPLY,
+        GROUP_DIGEST, TOOLS, TRANSLATION, GROUP_MANUAL, TOOLS_MANUAL, DAILY_MANUAL
+    }
     private val calls = ConcurrentHashMap<Call, Owner>()
 
     fun cancel(owner: Owner) = calls.forEach { (call, caller) -> if (caller == owner) call.cancel() }

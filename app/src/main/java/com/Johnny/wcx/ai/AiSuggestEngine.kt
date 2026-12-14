@@ -2,6 +2,7 @@
 package com.Johnny.wcx.ai
 
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.siwc.SiwcUse
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.models.WeMessage
 import java.time.LocalDate
@@ -44,7 +45,8 @@ internal object AiSuggestEngine {
     )
 
     fun access(talker: String, purpose: AiConfig.Purpose, profile: AiProfile? = null): Access? {
-        val binding = AiConfig.capture(purpose) ?: return null
+        val manualUse = if (purpose == AiConfig.Purpose.FRIEND_SUGGEST) SiwcUse.FRIEND_SUGGEST else null
+        val binding = AiConfig.capture(purpose, manualUse) ?: return null
         val current = profile ?: AiProfileStore.readProfile(talker, binding.account) ?: return null
         return Access(current, binding).takeIf { it.profile.wxId == talker && isCurrent(it) }
     }

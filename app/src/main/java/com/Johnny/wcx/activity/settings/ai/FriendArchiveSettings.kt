@@ -32,7 +32,11 @@ import androidx.compose.ui.unit.dp
 import com.Johnny.wcx.ai.AiAutoIncrementalSchedule
 import com.Johnny.wcx.ai.AiProfile
 import com.Johnny.wcx.ai.ChatGoal
+import com.Johnny.wcx.ai.AiAssistantTools
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiForegroundText
+import com.Johnny.wcx.siwc.SiwcTextTask
+import com.Johnny.wcx.siwc.SiwcUse
 import com.Johnny.wcx.ui.content.AlertDialogContent
 import com.Johnny.wcx.ui.content.WeDateTimeField
 import com.Johnny.wcx.ui.content.WeDateTimeMode
@@ -57,17 +61,20 @@ internal fun LazyListScope.friendArchiveSettings(
         enabled: Boolean,
         binding: String,
         canAuthorize: (AiProfile, String) -> Boolean = { _, _ -> true },
+        manualSuggest: Boolean = false,
         write: (AiProfile, Boolean, String) -> AiProfile,
     ) {
         item {
+            val model = if (manualSuggest) AiConfig.selection(AiConfig.Purpose.FRIEND_SUGGEST, SiwcUse.FRIEND_SUGGEST)
+                ?.takeIf { it.account == account } else selection
             ConsentRow(
                 title,
                 enabled,
-                binding == selection?.id,
-                canEnable && selection != null && canAuthorize(profile, selection.id),
+                binding == model?.id,
+                canEnable && model != null && canAuthorize(profile, model.id),
                 disable = { save { write(it, false, "") } },
                 enable = {
-                    val selected = selection ?: return@ConsentRow
+                    val selected = model ?: return@ConsentRow
                     confirmAiAction(
                         context,
                         "启用$title",
@@ -76,7 +83,7 @@ internal fun LazyListScope.friendArchiveSettings(
                     ) {
                         save {
                             it.takeIf {
-                                it.isReady && !it.busy && bindingStillSelected(account, selected.id) && canAuthorize(it, selected.id)
+                                it.isReady && !it.busy && bindingStillSelected(account, selected.id, manualSuggest) && canAuthorize(it, selected.id)
                             }
                                 ?.let { write(it, true, selected.id) }
                         }
@@ -120,12 +127,28 @@ internal fun LazyListScope.friendArchiveSettings(
             }
         }
     }
-    setConsent(
-        "智能建议",
-        "在聊天页请求建议时，将发送$requestData，用于生成解读与回复候选。",
-        profile.suggestEnabled,
-        profile.suggestBinding,
-    ) { current, enabled, binding -> current.copy(suggestEnabled = enabled, suggestBinding = binding) }
+    if (AiConfig.manualRoute(SiwcUse.FRIEND_SUGGEST, account)?.kind == AiConfig.ManualKind.CHATGPT) {
+        item {
+            WorkbenchStatus("ChatGPT 只使用你在独立页粘贴或输入的文字，不读取好友档案。")
+            TextButton(enabled = canEdit, onClick = {
+                if (AiAssistantTools.visible(profile.wxId)) AiForegroundText.open(context, account, SiwcTextTask.FRIEND_SUGGEST)
+            }) { Text("用 ChatGPT 写建议") }
+            ConsentRow("双击打开 ChatGPT 建议", profile.suggestEnabled, true, canEdit,
+                disable = { save { it.copy(suggestEnabled = false, suggestBinding = "") } },
+                enable = {
+                    if (AiConfig.manualRoute(SiwcUse.FRIEND_SUGGEST, account)?.kind == AiConfig.ManualKind.CHATGPT)
+                        save { it.copy(suggestEnabled = true, suggestBinding = "") }
+                })
+        }
+    } else {
+        setConsent(
+            "智能建议",
+            "在聊天页请求建议时，将发送$requestData，用于生成解读与回复候选。",
+            profile.suggestEnabled,
+            profile.suggestBinding,
+            manualSuggest = true,
+        ) { current, enabled, binding -> current.copy(suggestEnabled = enabled, suggestBinding = binding) }
+    }
     setConsent(
         "好友自动回复",
         "「$name」发来新消息时，可能自动发送$requestData，并以你的微信账号向对方发送模型生成的回复。",
@@ -157,7 +180,7 @@ internal fun LazyListScope.friendArchiveSettings(
     }
     setConsent(
         "发送最近图片",
-        "为「$name」生成智能建议或自动回复时，会把近期私聊中对方最近发送且已保存在本机的一张图片上传到模型。启用好友自动回复后，图片也可能在后台上传。",
+        "启用后可把对方最近发送且已保存在本机的一张图片上传到此 API 模型。手动建议使用不同模型时不会发送图片；好友自动回复可能在后台上传。",
         profile.visionEnabled,
         profile.visionBinding,
     ) { current, enabled, binding -> current.copy(visionEnabled = enabled, visionBinding = binding) }
@@ -234,8 +257,11 @@ private fun ConsentRow(
     }
 }
 
-private fun bindingStillSelected(account: String, binding: String): Boolean =
-    AiConfig.selection(AiConfig.Purpose.FRIEND_PROFILE)?.let { it.account == account && it.id == binding } == true
+private fun bindingStillSelected(account: String, binding: String, manualSuggest: Boolean = false): Boolean {
+    val selected = if (manualSuggest) AiConfig.selection(AiConfig.Purpose.FRIEND_SUGGEST, SiwcUse.FRIEND_SUGGEST)
+        else AiConfig.selection(AiConfig.Purpose.FRIEND_PROFILE)
+    return selected?.let { it.account == account && it.id == binding } == true
+}
 
 private fun editAutoReplyDelay(context: Context, current: Int, save: (Int) -> Unit) = showComposeDialog(context) {
     var input by remember { mutableStateOf(current.toString()) }

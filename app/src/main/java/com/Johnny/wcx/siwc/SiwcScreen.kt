@@ -4,13 +4,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -19,15 +23,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.siwc.auth.SiwcAuth
 
-internal enum class SiwcAction { BACK, CANCEL, WELCOME, LOGIN, LOGOUT, MODELS, SAVE, SAMPLE, REPLY, COPY, USAGE, PRIVACY, TERMS }
+internal enum class SiwcAction {
+    BACK, CANCEL, WELCOME, LOGIN, LOGOUT, MODELS, SAVE, DISPLAY_MODEL, SAMPLE, REPLY, GENERATE_TEXT, COPY, USAGE, PRIVACY, TERMS
+}
 internal enum class SiwcWork(val hint: String) {
     READ("正在读取本机授权…"), LOGIN("请在系统浏览器完成授权，然后返回 WCX1。"),
     LOGOUT("正在退出…"), MODELS("正在读取可用模型…"), SAVE("正在保存默认模型…"),
-    SAMPLE("正在测试模型…"), REPLY("正在生成回复草稿…")
+    SAMPLE("正在测试模型…"), REPLY("正在生成回复草稿…"), TEXT_TASK("正在生成…")
 }
 
 /** Activity-owned only. No saved-state, preferences, clipboard reads or in-host theme/config access. */
-internal class SiwcUi(val page: SiwcEntry.Page, val enabled: Boolean, text: String?) {
+internal class SiwcUi(
+    val page: SiwcEntry.Page, val enabled: Boolean, text: String?,
+    val textTask: SiwcTextTask? = null, pickerUse: SiwcUse? = null,
+) {
+    val modelUse = when (page) {
+        SiwcEntry.Page.MANUAL -> SiwcUse.SMART_REPLY
+        SiwcEntry.Page.MODEL -> pickerUse
+        SiwcEntry.Page.TEXT_TASK -> textTask?.use
+        else -> null
+    }
+    val material = if (page == SiwcEntry.Page.TEXT_TASK && textTask != null) SiwcTextMaterial() else null
     var selectedText by mutableStateOf(text)
     var status by mutableStateOf<SiwcAuth.Status?>(null)
     var models by mutableStateOf(emptyList<SiwcModel>())
@@ -41,8 +57,13 @@ internal class SiwcUi(val page: SiwcEntry.Page, val enabled: Boolean, text: Stri
     var welcome by mutableStateOf(false)
     private val verifiedSelection get() = !limit && busy == null && status?.planEnabled == true &&
         status?.signedIn == true && selected != null && selected in models
-    val canGenerate get() = enabled && verifiedSelection
-    val canSave get() = verifiedSelection && selected?.slug != status?.defaultModel
+    val canGenerate get() = page !in listOf(SiwcEntry.Page.MODEL, SiwcEntry.Page.TEXT_TASK) && enabled && verifiedSelection
+    val canSave get() = verifiedSelection &&
+        (selected?.slug != status?.defaultModel || (modelUse != null && status?.purposeSaved != true))
+    val canDisplayModel get() = page == SiwcEntry.Page.MODEL && modelUse != null && verifiedSelection &&
+        status?.purposeSaved == true && selected?.slug == status?.defaultModel
+    val canSubmitText get() = enabled && page == SiwcEntry.Page.TEXT_TASK &&
+        verifiedSelection && material?.approved == true
 
     /** Called only after the user's connection test. Never restore an unverified cached model. */
     fun applyCatalog(catalog: List<SiwcModel>, priorChoice: String? = null) {
@@ -52,10 +73,11 @@ internal class SiwcUi(val page: SiwcEntry.Page, val enabled: Boolean, text: Stri
         val requested = temporarySlug ?: saved
         selected = when {
             requested != null -> catalog.firstOrNull { it.slug == requested }
-            status?.defaultUnreadable == true -> null
+            status?.defaultUnreadable == true || modelUse != null -> null
             else -> catalog.firstOrNull() // first use: a suggestion, not a saved preference
         }
         limit = false
+        material?.revoke()
         draft = null
         notice = "" // Successful connection is shown inline, not a transient banner.
     }
@@ -65,11 +87,13 @@ internal class SiwcUi(val page: SiwcEntry.Page, val enabled: Boolean, text: Stri
         temporarySlug = model.slug.takeUnless { it == status?.defaultModel }
         if (selected == model) return
         selected = model
+        material?.revoke()
         draft = null
         notice = ""
     }
 
     fun resetCatalog() {
+        material?.revoke()
         models = emptyList()
         temporarySlug = null
         selected = null
@@ -90,6 +114,8 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
         val signed = ui.status?.signedIn == true
         val allowed = signed && ui.status?.planEnabled == true
         val manual = ui.page == SiwcEntry.Page.MANUAL
+        val picking = ui.page == SiwcEntry.Page.MODEL
+        val task = ui.textTask
         val full = Modifier.fillMaxWidth()
         val shape = RoundedCornerShape(14.dp)
         val success = if (dark) Color(0xFF7BDBBF) else Color(0xFF027C68)
@@ -111,9 +137,9 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
             }
         }
         Surface(Modifier.fillMaxSize(), color = scheme.background, contentColor = scheme.onSurface) {
-            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
                 Row(full.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(ui.page.title, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                    Text(task?.title ?: ui.page.title, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 21.sp)
                     TextButton(onClick = { action(SiwcAction.BACK) }) { Text("返回") }
                 }
                 val scroll = rememberScrollState()
@@ -129,7 +155,7 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     panel {
                         Row(full, verticalAlignment = Alignment.CenterVertically) {
-                            Text(ui.status?.accountLabel ?: "ChatGPT 账号", Modifier.weight(1f),
+                            Text(if (picking || task != null) "ChatGPT 账号" else ui.status?.accountLabel ?: "ChatGPT 账号", Modifier.weight(1f),
                                 fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             badge(when {
                                 allowed -> "已授权"
@@ -151,7 +177,10 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                                     containerColor = if (dark) Color.White else Color.Black,
                                     contentColor = if (dark) Color.Black else Color.White)) { Text("Continue with ChatGPT") }
                         }
-                        if (signed) {
+                        if (picking) hint(if (ui.modelUse == null) "保存后更新当前 ChatGPT 账号的默认模型，不会切换回复服务。"
+                            else "${ui.modelUse.title}的模型仅为当前 ChatGPT 账号单独保存；微信只回显上次保存的型号。")
+                        if (task != null) hint("仅处理你输入或粘贴的文字，不读取微信记录或联系人，不写回记录，也不发送消息。")
+                        if (signed && !picking && task == null) {
                             var confirming by remember(ui.status) { mutableStateOf(false) }
                             if (confirming) {
                                 hint("确认退出当前账号并撤销授权？")
@@ -192,9 +221,12 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                         val saving = ui.busy == SiwcWork.SAVE
                         val current = ui.selected
                         val isDefault = saved != null && current?.slug == saved
+                        val purposeSaved = ui.status?.purposeSaved == true
+                        val isPinned = isDefault && (ui.modelUse == null || purposeSaved)
+                        val inherited = ui.modelUse != null && !purposeSaved
                         FlowRow(full.semantics { liveRegion = LiveRegionMode.Polite },
                             horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("模型配置", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(ui.modelUse?.let { "${it.title}模型" } ?: "模型配置", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             if (allowed) badge(when {
                                 checking -> "连接中…"
                                 connected -> "连接成功 · ${ui.models.size} 个可用"
@@ -205,7 +237,7 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                             ui.status?.defaultUnreadable == true ->
                                 Text("无法读取本机默认模型，请测试连接后重新选择并保存。", color = scheme.error)
                             saved != null && !connected ->
-                                hint("已保存：$saved。测试连接后，可用时会自动选中。")
+                                hint("${if (inherited) "账号默认" else "已保存"}：$saved。测试连接后，可用时会选中。")
                             saved != null && savedModel == null ->
                                 Text("默认模型 $saved 不在本次列表中。原设置已保留。" +
                                     if (current == null) "请手动选择。" else "", color = scheme.error)
@@ -221,7 +253,8 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                                     modifier = full, shape = shape, border = BorderStroke(1.dp, scheme.primary.copy(alpha = .45f)),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        hint(if (isDefault) "本次使用 · 当前账号默认" else "本次使用")
+                                        val selection = if (picking) "当前选择" else "本次使用"
+                                        hint(if (isDefault) "$selection · ${if (purposeSaved) "此用途已保存" else "账号默认"}" else selection)
                                         Text(current?.label ?: "请选择模型", fontSize = 16.sp, lineHeight = 23.sp,
                                             fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
                                         if (current != null && current.label != current.slug) hint(current.slug)
@@ -243,17 +276,25 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                                 }
                             }
                             if (!isDefault && current != null)
-                                hint(if (saved == null) "尚未保存。保存后仅对当前账号生效。" else "仅本次切换，保存后才会更改默认模型。")
+                                hint(when {
+                                    picking -> "尚未保存，返回将放弃本次选择。"
+                                    saved == null -> "尚未保存。保存后仅对当前账号生效。"
+                                    else -> "仅本次切换，保存后才会更改默认模型。"
+                                })
                             Button(onClick = { action(SiwcAction.SAVE) }, enabled = ui.canSave,
                                 modifier = full.semantics { liveRegion = LiveRegionMode.Polite }, shape = shape,
-                                colors = if (isDefault) ButtonDefaults.buttonColors(
+                                colors = if (isPinned) ButtonDefaults.buttonColors(
                                     disabledContainerColor = success.copy(alpha = .10f), disabledContentColor = success
                                 ) else ButtonDefaults.buttonColors()) {
                                 Text(when {
                                     saving -> "正在保存…"
-                                    isDefault -> "✓  已保存为默认模型"
+                                    isPinned -> if (purposeSaved) "✓  已保存此用途模型" else "✓  已保存为默认模型"
+                                    ui.modelUse != null -> "保存此用途模型"
                                     else -> "保存为默认模型"
                                 })
+                            }
+                            if (ui.canDisplayModel) TextButton(onClick = { action(SiwcAction.DISPLAY_MODEL) }, modifier = full) {
+                                Text("返回并显示已保存型号")
                             }
                             HorizontalDivider(color = line)
                             Row(full, verticalAlignment = Alignment.CenterVertically) {
@@ -294,13 +335,24 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
                                     modifier = full, shape = shape) { Text("复制草稿并返回") }
                             }
                         }
-                    } else panel {
+                    } else if (task != null && ui.material != null) {
+                        panel { SiwcTextTaskContent(ui, task, ui.material, action) }
+                        ui.draft?.let { result ->
+                            panel {
+                                Text("生成结果", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Text(result, fontSize = 16.sp, lineHeight = 24.sp)
+                                hint("结果不会写入微信。可核对后自行复制。")
+                                Button(onClick = { action(SiwcAction.COPY) }, enabled = ready,
+                                    modifier = full, shape = shape) { Text("复制并返回") }
+                            }
+                        }
+                    } else if (!picking && ui.page != SiwcEntry.Page.TEXT_TASK) panel {
                         Text("模型测试", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         hint("仅向 OpenAI 发送「" + SiwcProtocol.SAMPLE + "」，会使用 ChatGPT 套餐或点数。")
                         if (!ui.enabled) hint("AI 助手已关闭。请开启后重新进入此页。")
                         OutlinedButton(onClick = { action(SiwcAction.SAMPLE) }, enabled = ui.canGenerate,
                             modifier = full, shape = shape) { Text("发送测试消息") }
-                        hint("在「模型管理 → 手动回复」选择「ChatGPT 账号」，再长按微信普通文本点「智能回复」。需开启 AI 助手和长按智能回复。")
+                        hint("在「模型管理 → 手动使用 → 智能回复」选择「ChatGPT 账号」，再长按微信普通文本点「智能回复」。需开启 AI 助手和长按智能回复。")
                     }
                 }
             }
@@ -309,5 +361,51 @@ internal fun SiwcScreen(ui: SiwcUi, action: (SiwcAction) -> Unit) {
             title = { Text("已启用 ChatGPT 套餐") },
             text = { Text("在 WCX1 中生成或测试回复会使用你的 ChatGPT 套餐或点数。你可在 ChatGPT 设置中管理用量。") },
             confirmButton = { TextButton(onClick = { action(SiwcAction.WELCOME) }) { Text("知道了") } })
+    }
+}
+
+@Composable
+private fun SiwcTextTaskContent(ui: SiwcUi, task: SiwcTextTask, material: SiwcTextMaterial, action: (SiwcAction) -> Unit) {
+    val focus = LocalFocusManager.current
+    val ready = ui.busy == null
+    val m = Modifier.fillMaxWidth()
+    val preview = material.preview
+    if (preview == null) {
+        Text("要处理的文字", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("请本人输入或用键盘粘贴有权分享的文字，先删除姓名、账号、电话等个人信息。不提交儿童个人信息。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        OutlinedTextField(material.input, onValueChange = { material.edit(it); ui.draft = null },
+            modifier = m, enabled = ready, minLines = 4, maxLines = 9,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            label = { Text("输入或粘贴纯文字") },
+            isError = material.tooLong || (material.input.isNotBlank() && !material.canPreview),
+            supportingText = {
+                Text(when {
+                    material.tooLong -> "超过 ${SiwcProtocol.MAX_MESSAGE} 字，未替换前一次输入。请缩短后再粘贴。"
+                    material.input.isNotBlank() && !material.canPreview -> "文字含不可见控制符，请删除后再试。"
+                    else -> "${material.input.length} / ${SiwcProtocol.MAX_MESSAGE}"
+                })
+            })
+        OutlinedButton(enabled = ready && material.canPreview, modifier = m,
+            onClick = { material.showPreview(); focus.clearFocus() }) { Text("预览将发送的文字") }
+    } else {
+        Text("将发送给 OpenAI", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("以下是完整原文及固定处理指令。不会添加聊天历史、账号、群名或其他资料。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        Surface(m, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Text(preview, Modifier.padding(12.dp), fontSize = 15.sp, lineHeight = 22.sp)
+        }
+        Text(task.prompt, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 20.sp)
+        Text(ui.selected?.let { "模型：${it.label}（${it.slug}）" } ?: "请先测试连接并选择模型。", fontSize = 13.sp)
+        Row(m.toggleable(value = material.approved, enabled = ready, role = Role.Checkbox, onValueChange = material::approve)
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = material.approved, onCheckedChange = null, enabled = ready, modifier = Modifier.padding(start = 4.dp, end = 10.dp))
+            Text("我确认有权发送以上文字，且已移除个人信息", fontSize = 14.sp)
+        }
+        Button(onClick = { action(SiwcAction.GENERATE_TEXT) }, enabled = ui.canSubmitText, modifier = m) {
+            Text("确认发送并生成")
+        }
+        Text("使用 ChatGPT 套餐或点数。结果仅由你查看或复制。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        TextButton(enabled = ready, onClick = { material.returnToEdit(); ui.draft = null }) { Text("返回编辑文字") }
     }
 }

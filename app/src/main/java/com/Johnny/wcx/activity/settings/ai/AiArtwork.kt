@@ -18,8 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,7 +65,8 @@ internal fun TodayBanner(
 @Composable
 private fun PlaneArt(modifier: Modifier) {
     Canvas(modifier) {
-        scale(size.width / 150f, size.height / 160f, Offset.Zero) {
+        // The backdrop extends to x=184; fitting the original 150-wide box cuts off the circle.
+        fitBannerArt(188f, 160f) {
             drawCircle(Color(0xFFCFE3FF), 65f, Offset(119f, 88f))
             drawPath(Path().apply {
                 moveTo(18f, 144f)
@@ -92,6 +95,16 @@ private fun PlaneArt(modifier: Modifier) {
     }
 }
 
+/** Keep the full drawing inside the rounded card, without stretching or moving the text. */
+private fun DrawScope.fitBannerArt(width: Float, height: Float, draw: DrawScope.() -> Unit) {
+    val inset = 8.dp.toPx()
+    val factor = minOf((size.width - 2 * inset) / width, (size.height - 2 * inset) / height)
+    if (factor <= 0f) return
+    translate((size.width - width * factor) / 2, (size.height - height * factor) / 2) {
+        scale(factor, factor, Offset.Zero, draw)
+    }
+}
+
 private fun polygon(vararg xy: Float) = Path().apply {
     moveTo(xy[0], xy[1])
     for (i in 2 until xy.size step 2) lineTo(xy[i], xy[i + 1])
@@ -106,7 +119,7 @@ private fun star(x: Float, y: Float, r: Float): Path {
 @Composable
 internal fun ArchiveLandscape(modifier: Modifier) {
     Canvas(modifier.alpha(if (AiTone.themed) .32f else 1f)) {
-        scale(size.width / 134f, size.height / 107f, Offset.Zero) {
+        fitBannerArt(134f, 107f) {
             drawCircle(Color(0xFFFFF2D0), 36f, Offset(81f, 39f))
             drawPath(Path().apply {
                 moveTo(0f, 61f)

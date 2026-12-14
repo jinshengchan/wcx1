@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.activity.settings.ai.*
@@ -109,50 +111,77 @@ internal fun ModelRow(
 }
 
 @Composable
-internal fun ModelAssignmentCard(
-    shared: String?,
-    accountReady: Boolean,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    AiHeading("按用途分配模型", compact = true)
-    ModelCard {
-        if (shared != null) {
-            FlowRow(Modifier.fillMaxWidth().padding(12.dp, 12.dp, 12.dp, 7.dp)
-                .background(AiTint.GREEN.modelBackground, RoundedCornerShape(9.dp))
-                .padding(horizontal = 11.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                Text("当前均使用", fontSize = 11.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
-                    color = AiTint.GREEN.modelInk)
-                Text(shared, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+internal fun ModelOverviewCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp), color = AiTone.panel,
+        contentColor = AiTone.ink, border = BorderStroke(1.dp, AiTone.line)) { Column(content = content) }
+}
+
+@Composable
+internal fun ModelOverviewHeading(title: String, detail: String? = null, add: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if (add == null) 36.dp else 48.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.weight(1f).padding(end = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(1.dp),
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.semantics { heading() }, fontSize = 18.sp, lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold, color = AiTone.ink)
+            if (detail != null) Text(detail, fontSize = 12.sp, lineHeight = 18.sp, color = AiTone.hint)
+        }
+        if (add != null) {
+            OutlinedButton(onClick = add, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, AiTint.GREEN.ink),
+                contentPadding = PaddingValues(horizontal = 13.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = AiTint.GREEN.ink)) {
+                Text("＋ 添加服务", fontSize = 13.sp, lineHeight = 20.sp)
             }
-        } else Spacer(Modifier.height(6.dp))
-        content()
-        Spacer(Modifier.height(8.dp))
+        }
     }
-    Text(if (accountReady) "点任一用途可单独换模型，账号保存范围不变。" else "请先进入微信主界面，等待账号就绪。",
-        Modifier.padding(start = 3.dp, top = 10.dp, bottom = 10.dp),
-        fontSize = 11.sp, lineHeight = 17.sp, color = AiTone.hint)
+}
+
+@Composable
+internal fun ModelOverviewDivider() =
+    HorizontalDivider(Modifier.fillMaxWidth().padding(horizontal = 14.dp), color = AiTone.line)
+
+@Composable
+internal fun ModelOverviewService(title: String, model: String, mark: ModelServiceMark, badge: String, open: () -> Unit) {
+    val dark = AiTone.panel.luminance() < .35f
+    val icon = when (mark) {
+        ModelServiceMark.CHATGPT_SIGN_IN -> ModelServiceVectors.chatGpt(onDarkSurface = dark)
+        ModelServiceMark.DEEPSEEK_API -> ModelServiceVectors.deepSeek
+        ModelServiceMark.GENERIC_API -> MaterialSymbols.Outlined.Key
+    }
+    // Use the supplier's own fill; the theme tints only our generic icon.
+    val tint = if (mark == ModelServiceMark.GENERIC_API) AiTone.ink else Color.Unspecified
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).heightIn(min = 54.dp)
+        .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+        Icon(icon, null, Modifier.size(24.dp), tint)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+            Text(model, fontSize = 12.sp, lineHeight = 17.sp, color = AiTone.hint, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        val fill = if (dark) AiTone.accent else AiTint.GREEN.background
+        Surface(shape = RoundedCornerShape(7.dp), color = fill, contentColor = if (dark) AiTone.onAccent else AiTint.GREEN.ink) {
+            Text(badge, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+        }
+    }
 }
 
 @Composable
 internal fun ModelAssignmentRow(
-    title: String, detail: String?, icon: ImageVector, acrossAccounts: Boolean, enabled: Boolean, onClick: () -> Unit,
+    title: String, provider: String, model: String?, icon: ImageVector, enabled: Boolean, onClick: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-        Box(Modifier.size(30.dp).background(AiTint.GREEN.modelBackground, RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(19.dp), AiTint.GREEN.modelInk)
+        .heightIn(min = 48.dp).padding(horizontal = 15.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, null, Modifier.size(20.dp), AiTone.ink)
+        Text(title, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+        Column(Modifier.weight(.58f), horizontalAlignment = Alignment.End) {
+            Text(provider, fontSize = if (provider == "ChatGPT · 上次保存") 10.sp else 12.sp, lineHeight = 16.sp, color = AiTone.hint, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+            if (model != null) Text(model, fontSize = 11.sp, lineHeight = 15.sp, color = AiTone.hint,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
-            Text(if (acrossAccounts) "各账号共用" else "仅当前账号",
-                color = if (acrossAccounts) AiTint.BLUE.modelInk else AiTint.GREEN.modelInk,
-                fontSize = 10.sp, lineHeight = 15.sp)
-            if (detail != null) Text(detail, fontSize = 12.sp, lineHeight = 18.sp, color = AiTone.hint)
-        }
-        if (enabled) Icon(WcxIcons.ChevronRight, null, Modifier.size(16.dp), AiTone.hint)
+        Icon(WcxIcons.ChevronRight, null, Modifier.size(15.dp), AiTone.hint)
     }
 }
 
@@ -232,7 +261,7 @@ internal fun ChatGptAccountPanel(open: (SiwcEntry.Page) -> Unit) {
         OutlinedButton(onClick = { open(SiwcEntry.Page.SAMPLE) }, modifier = Modifier.weight(1f)) { Text("发送测试消息") }
     }
     AiHint("测试连接后，选择模型并点「保存为默认模型」。仅保存在独立应用，测试消息需另行确认。", Modifier.padding(top = 8.dp))
-    AiHint("保存默认模型后，在「模型管理 → 手动回复」选择「ChatGPT 账号」，长按普通文本点「智能回复」。", Modifier.padding(top = 8.dp))
+    AiHint("保存默认模型后，在「模型管理 → 手动使用 → 智能回复」选择「ChatGPT 账号」，长按普通文本点「智能回复」。", Modifier.padding(top = 8.dp))
 }
 
 @Composable

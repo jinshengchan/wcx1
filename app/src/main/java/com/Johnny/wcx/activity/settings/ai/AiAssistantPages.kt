@@ -53,6 +53,7 @@ import com.Johnny.wcx.ai.group.GroupDigestConfig
 import com.Johnny.wcx.ai.group.GroupDigestStore
 import com.Johnny.wcx.ai.group.GroupWorkReport
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.siwc.SiwcUse
 import com.Johnny.wcx.features.items.contacts.AiProfileContactEntries
 import com.Johnny.wcx.features.items.ai.GroupDigestEntry
 import com.Johnny.wcx.features.items.chat.AiAssistantMenus
@@ -71,7 +72,7 @@ internal fun AiAssistantHelp() {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("模型", style = MaterialTheme.typography.titleSmall)
-        Text("总览、好友、群聊与总结支持左右滑动。打开「助手设置 → 模型管理」，点击「添加服务」。手动回复、AI 自动回复、好友档案、群聊摘要、工具与每日总结可分别选择模型。")
+        Text("总览、好友、群聊与总结支持左右滑动。打开「助手设置 → 模型管理」，点击「添加服务」。手动使用与自动运行可分别选择模型；ChatGPT 仅供主动发起的纯文字功能使用。")
         Text("从微信使用", style = MaterialTheme.typography.titleSmall)
         Text("打开「聊天输入栏增强」，长按发送键或加号可查看聊天总结、待办、问答、群纪要、周报和跨会话工具。长按消息可润色、写备注、读图翻译或速读长消息。长按朋友圈可生成评论建议，并选择是否带上图片。")
         Text("总览可查看今日记录、好友事件和群摘要。在好友档案开启自动回复和「记录好友事件」后，新识别的约定会记入总览。")
@@ -219,6 +220,8 @@ internal fun AiAssistantReports(context: Context, account: String, showSchedule:
     var hourText by remember(report.hour) { mutableStateOf(report.hour.toString()) }
     val hour = hourText.toIntOrNull()?.takeIf { it in 0..23 }
     val selection = AiConfig.selection(AiConfig.Purpose.TOOLS)?.takeIf { it.account == account }
+    val manualSelection = AiConfig.selection(AiConfig.Purpose.TOOLS, SiwcUse.DAILY_REPORT)?.takeIf { it.account == account }
+    val chatGpt = AiConfig.manualRoute(SiwcUse.DAILY_REPORT, account)?.kind == AiConfig.ManualKind.CHATGPT
     fun deleteReport(date: String, entry: AiDailyReportEntry) {
         confirmAiAction(context, "删除每日总结", "删除 $date 的总结记录？", "删除") {
             scope.launch {
@@ -291,9 +294,13 @@ internal fun AiAssistantReports(context: Context, account: String, showSchedule:
                     TextButton(onClick = { deleteReport(todayKey, current) }) { Text("删除总结") }
                 }
                 if (report.lastError.isNotBlank()) Text(report.lastError, color = MaterialTheme.colorScheme.error)
-                if (selection == null) AiHint("请在「助手设置 → 模型管理」选择工具与每日总结模型。")
-                AiAction(if (current == null) "生成今天的总结" else "重新生成今天的总结",
-                    Modifier.fillMaxWidth(), enabled = selection != null) {
+                if (chatGpt) AiHint("ChatGPT 仅整理你提供的文字；结果不会写入每日总结历史。")
+                else if (manualSelection == null) AiHint("请在「模型管理 → 手动使用」选择即时每日总结模型。")
+                AiAction(when {
+                    chatGpt -> "用 ChatGPT 生成今日总结"
+                    current == null -> "生成今天的总结"
+                    else -> "重新生成今天的总结"
+                }, Modifier.fillMaxWidth(), enabled = chatGpt || manualSelection != null) {
                     showAiTool(context, AiTool.DAILY_REPORT, expectedAccount = account, onResult = { revision++ })
                 }
             }

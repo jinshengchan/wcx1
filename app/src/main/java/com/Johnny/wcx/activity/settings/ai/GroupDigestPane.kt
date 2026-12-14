@@ -46,6 +46,9 @@ import com.Johnny.wcx.ai.group.MIN_INTERVAL_MINUTES
 import com.Johnny.wcx.ai.group.PRESET_INTERVALS
 import com.Johnny.wcx.features.ai.AiConfig
 import com.Johnny.wcx.features.ai.AiConfig.Purpose
+import com.Johnny.wcx.features.ai.AiForegroundText
+import com.Johnny.wcx.siwc.SiwcTextTask
+import com.Johnny.wcx.siwc.SiwcUse
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.models.IWeContact
 import com.Johnny.wcx.ui.content.AlertDialogContent
@@ -186,6 +189,8 @@ private fun ColumnScope.GroupDigestDetail(
     var managing by remember(id) { mutableStateOf(false) }
     val binding = remember(account) { AiConfig.selection(Purpose.GROUP_DIGEST)?.takeIf { it.account == account }?.id }
     val authorized = binding != null && saved.scheduleBinding == binding
+    val chatGpt = AiConfig.manualRoute(SiwcUse.GROUP_DIGEST, account)?.kind == AiConfig.ManualKind.CHATGPT
+    val manualBinding = AiConfig.bindingId(Purpose.GROUP_DIGEST, SiwcUse.GROUP_DIGEST)
 
     fun changeSchedule(enabled: Boolean, intervalMinutes: Int, expected: String? = null) {
         saving = true
@@ -231,7 +236,12 @@ private fun ColumnScope.GroupDigestDetail(
     }
 
     fun runNow() {
-        val destination = AiConfig.selection(Purpose.GROUP_DIGEST)?.takeIf { it.account == account } ?: return
+        if (AiConfig.manualRoute(SiwcUse.GROUP_DIGEST, account)?.kind == AiConfig.ManualKind.CHATGPT) {
+            if (com.Johnny.wcx.ai.AiAssistantTools.visible(id)) AiForegroundText.open(context, account, SiwcTextTask.GROUP_DIGEST)
+            return
+        }
+        val destination = AiConfig.selection(Purpose.GROUP_DIGEST, SiwcUse.GROUP_DIGEST)?.takeIf { it.account == account }
+            ?: return
         val expected = destination.id
         val window = saved
         val fromSec = window.windowSec(System.currentTimeMillis()).first
@@ -248,7 +258,7 @@ private fun ColumnScope.GroupDigestDetail(
                     val current = GroupDigestStore.readConfig(id, account)
                     when {
                         GroupDigestStore.accountId() != account -> "微信账号已切换，请重新打开工作台。"
-                        AiConfig.bindingId(Purpose.GROUP_DIGEST) != expected -> "模型配置已变化，请重新确认。"
+                        AiConfig.bindingId(Purpose.GROUP_DIGEST, SiwcUse.GROUP_DIGEST) != expected -> "手动模型配置已变化，请重新确认。"
                         current == null -> "群聊已移除或暂时无法读取。"
                         current.recordId != window.recordId ||
                             current.lastSlotEnd != window.lastSlotEnd || current.intervalMinutes != window.intervalMinutes ->
@@ -328,7 +338,7 @@ private fun ColumnScope.GroupDigestDetail(
                     OutlinedTextField(focus, { focus = it.take(500) }, modifier = Modifier.fillMaxWidth(),
                         label = { Text("本群摘要重点（可选）") }, minLines = 2, maxLines = 5,
                         placeholder = { Text("例如：只关注上线时间、负责人和未解决的问题") })
-                    AiHint("手动和定时摘要都会将此偏好一并发送至群摘要模型。留空使用默认规则。")
+                    AiHint("通过 API 生成摘要时会使用此偏好，ChatGPT 摘要只处理你在独立页提供的文字。")
                     Row {
                         TextButton(enabled = idle && focus.isNotEmpty(), onClick = { focus = "" }) { Text("清空") }
                         TextButton(enabled = idle && focus.trim() != saved.summaryFocus, onClick = {
@@ -362,7 +372,8 @@ private fun ColumnScope.GroupDigestDetail(
             if (message.isNotBlank()) WorkbenchStatus(message)
             if (running) WorkbenchStatus("正在生成摘要…")
             if (saved.lastError.isNotBlank() && !running) WorkbenchStatus(saved.lastError)
-            if (binding == null) WorkbenchStatus("请在「助手设置 → 模型管理」选择群聊摘要模型。")
+            if (chatGpt) WorkbenchStatus("ChatGPT 摘要仅整理你粘贴的文字；结果不写入摘要历史。")
+            else if (manualBinding == null) WorkbenchStatus("请在「模型管理 → 手动使用」选择群聊摘要模型。")
             AiHeading("最新摘要") { if (latest != null) AiHint(aiTimestamp(latest.createdAt, labelToday = true)) }
         }
         if (latest == null) item {
@@ -381,7 +392,8 @@ private fun ColumnScope.GroupDigestDetail(
         if (running) AiAction("取消生成", Modifier.fillMaxWidth(), icon = WcxIcons.X, enabled = !saving, secondary = true) {
             GroupDigestRunner.cancel(id, account)
             revision++
-        } else AiAction("生成新摘要", Modifier.fillMaxWidth(), enabled = idle && binding != null, onClick = ::runNow)
+        } else AiAction(if (chatGpt) "用 ChatGPT 生成摘要" else "生成新摘要", Modifier.fillMaxWidth(),
+            enabled = idle && (chatGpt || manualBinding != null), onClick = ::runNow)
     }
 }
 

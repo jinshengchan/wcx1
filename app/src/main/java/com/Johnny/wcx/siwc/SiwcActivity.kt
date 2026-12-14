@@ -30,6 +30,7 @@ import kotlinx.coroutines.*
 class SiwcActivity : ComponentActivity() {
     private lateinit var ui: SiwcUi
     private var operation: Job? = null
+    private var pickerNonce: String? = null
     private val prefs by lazy { getSharedPreferences("siwc_disclosure", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,11 +52,25 @@ class SiwcActivity : ComponentActivity() {
             val page = SiwcEntry.Page.entries.singleOrNull { intent.action == PackageNames.MODULE + ".CHATGPT." + it.name }
                 ?: return finish()
             val enabled = intent.getBooleanExtra(SiwcEntry.EXTRA_ENABLED, false)
-            val message = if (page == SiwcEntry.Page.MANUAL) {
+            if (page == SiwcEntry.Page.MANUAL || page == SiwcEntry.Page.TEXT_TASK) {
                 if (callingPackage != PackageNames.WECHAT || !enabled || savedInstanceState != null) return finish()
+            }
+            val message = if (page == SiwcEntry.Page.MANUAL) {
                 intent.getStringExtra(SiwcEntry.EXTRA_MESSAGE)?.takeIf(SiwcProtocol::validMessage) ?: return finish()
             } else null
-            SiwcUi(page, enabled, message)
+            val task = if (page == SiwcEntry.Page.TEXT_TASK) {
+                val name = intent.getStringExtra(SiwcEntry.EXTRA_TASK)
+                SiwcTextTask.entries.firstOrNull { it.name == name } ?: return finish()
+            } else null
+            val use = if (page == SiwcEntry.Page.MODEL && intent.hasExtra(SiwcEntry.EXTRA_MODEL_USE)) {
+                if (callingPackage != PackageNames.WECHAT || savedInstanceState != null) return finish()
+                val name = intent.getStringExtra(SiwcEntry.EXTRA_MODEL_USE)
+                val nonce = intent.getStringExtra(SiwcEntry.EXTRA_PICKER_NONCE) ?: return finish()
+                if (nonce.length != 36 || java.util.UUID.fromString(nonce).toString() != nonce) return finish()
+                pickerNonce = nonce
+                SiwcUse.entries.firstOrNull { it.name == name } ?: return finish()
+            } else null
+            SiwcUi(page, enabled, message, textTask = task, pickerUse = use)
         } catch (_: Exception) {
             return finish()
         } finally {
@@ -73,7 +88,7 @@ class SiwcActivity : ComponentActivity() {
         // never trigger token refresh, an HTTP request, or a previously approved operation.
         if (::ui.isInitialized && operation == null) {
             run(SiwcWork.READ) {
-                val latest = SiwcAuth.status(this)
+                val latest = SiwcAuth.status(this, ui.modelUse)
                 if (ui.status != latest) ui.notice = ""
                 updateStatus(latest)
             }
@@ -99,9 +114,9 @@ class SiwcActivity : ComponentActivity() {
         getSystemService(PowerManager::class.java)?.isInteractive == true
 
     private fun stopRequest() {
-        if (::ui.isInitialized && ui.busy in listOf(SiwcWork.MODELS, SiwcWork.SAMPLE, SiwcWork.REPLY)) {
-            operation?.cancel()
-        }
+        if (!::ui.isInitialized) return
+        ui.material?.revoke()
+        if (ui.busy in listOf(SiwcWork.MODELS, SiwcWork.SAMPLE, SiwcWork.REPLY, SiwcWork.TEXT_TASK)) operation?.cancel()
     }
 
     override fun onPause() {
@@ -118,6 +133,7 @@ class SiwcActivity : ComponentActivity() {
         operation?.cancel()
         if (::ui.isInitialized) {
             ui.selectedText = null
+            ui.material?.clear()
             ui.resetCatalog()
             ui.status = null
         }
@@ -141,7 +157,7 @@ class SiwcActivity : ComponentActivity() {
             try {
                 block()
             } catch (e: CancellationException) {
-                ui.notice = if (step == SiwcWork.SAMPLE || step == SiwcWork.REPLY)
+                ui.notice = if (step == SiwcWork.SAMPLE || step == SiwcWork.REPLY || step == SiwcWork.TEXT_TASK)
                     "已停止等待，已提交的请求仍可能使用额度。" else "已取消。"
                 throw e
             } catch (e: SiwcFailure) {
@@ -153,7 +169,7 @@ class SiwcActivity : ComponentActivity() {
                 ui.notice = e.message ?: "请检查登录状态。"
                 ui.resetCatalog()
                 updateStatus(if (step == SiwcWork.READ) null else try {
-                    SiwcAuth.status(this@SiwcActivity)
+                    SiwcAuth.status(this@SiwcActivity, ui.modelUse)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null })
             } catch (_: Exception) {
@@ -188,12 +204,13 @@ class SiwcActivity : ComponentActivity() {
         when (action) {
             SiwcAction.LOGIN -> run(SiwcWork.LOGIN) {
                 ui.resetCatalog()
-                updateStatus(SiwcAuth.signIn(this))
+                val signedIn = SiwcAuth.signIn(this)
+                updateStatus(if (ui.modelUse == null) signedIn else SiwcAuth.status(this, ui.modelUse))
             }
             SiwcAction.LOGOUT -> if (account?.signedIn == true) run(SiwcWork.LOGOUT) {
                 ui.resetCatalog()
                 SiwcAuth.signOut(this, expectedStatus = account)
-                updateStatus(SiwcAuth.status(this))
+                updateStatus(SiwcAuth.status(this, ui.modelUse))
                 ui.notice = "已退出当前账号。"
             }
             SiwcAction.MODELS -> if (account?.signedIn == true && account.planEnabled) run(SiwcWork.MODELS) {
@@ -207,7 +224,20 @@ class SiwcActivity : ComponentActivity() {
                 val catalog = ui.models
                 run(SiwcWork.SAVE) {
                     // Only the preference changed; keep this account's verified list and draft.
-                    ui.status = SiwcAuth.saveDefault(this, account, catalog, model)
+                    val use = ui.modelUse
+                    val saved = SiwcAuth.saveDefault(this, account, catalog, model, use)
+                    ui.status = saved
+                    ui.material?.revoke()
+                    publishSavedModelLabel(saved, model)
+                }
+            }
+            SiwcAction.DISPLAY_MODEL -> {
+                val model = ui.selected ?: return
+                if (account == null || model !in ui.models || !ui.canDisplayModel) return
+                run(SiwcWork.READ) {
+                    val current = SiwcAuth.status(this, ui.modelUse)
+                    if (current == account && publishSavedModelLabel(current, model)) finish()
+                    else updateStatus(current)
                 }
             }
             SiwcAction.SAMPLE, SiwcAction.REPLY -> {
@@ -223,10 +253,20 @@ class SiwcActivity : ComponentActivity() {
                     ui.notice = if (manual) "草稿已生成，未发送到微信。" else "模型测试通过，已收到完整回复。"
                 }
             }
+            SiwcAction.GENERATE_TEXT -> {
+                if (!ui.canSubmitText || account == null) return
+                val task = ui.textTask ?: return
+                val model = ui.selected ?: return
+                val preview = ui.material?.consumeApproval() ?: return
+                run(SiwcWork.TEXT_TASK) {
+                    ui.draft = null
+                    ui.draft = confirmed(account) { SiwcTransport.generateText(it, model, task, preview) }
+                }
+            }
             SiwcAction.COPY -> {
                 val draft = ui.draft ?: return
                 try {
-                    val clip = ClipData.newPlainText("回复草稿", draft)
+                    val clip = ClipData.newPlainText(ui.textTask?.title ?: "回复草稿", draft)
                     clip.description.extras = PersistableBundle().apply {
                         putBoolean("android.content.extra.IS_SENSITIVE", true)
                     }
@@ -240,8 +280,20 @@ class SiwcActivity : ComponentActivity() {
         }
     }
 
+    private fun publishSavedModelLabel(status: SiwcAuth.Status, model: SiwcModel): Boolean {
+        val use = ui.modelUse ?: return false
+        val nonce = pickerNonce ?: return false
+        if (ui.page != SiwcEntry.Page.MODEL || !status.purposeSaved || model.slug != status.defaultModel ||
+            !SiwcProtocol.validModelId(model.slug) || callingPackage != PackageNames.WECHAT || !foreground()) return false
+        // Only a deliberate gesture in the protected picker reports one saved,
+        // non-authoritative label. The result never drives any request.
+        setResult(RESULT_OK, Intent().putExtra(SiwcEntry.EXTRA_MODEL_USE, use.name)
+            .putExtra(SiwcEntry.EXTRA_PICKER_NONCE, nonce).putExtra(SiwcEntry.EXTRA_SAVED_MODEL, model.slug))
+        return true
+    }
+
     private suspend fun <T> confirmed(status: SiwcAuth.Status, request: suspend (String) -> T): T =
-        SiwcAuth.withAccessToken(this, expectedStatus = status) { token ->
+        SiwcAuth.withAccessToken(this, expectedStatus = status, use = ui.modelUse) { token ->
             // Re-check after any suspending token renewal, immediately before enqueue.
             withContext(Dispatchers.Main.immediate) {
                 ensureActive()

@@ -1,4 +1,4 @@
-// Compile alongside siwc/SiwcProtocol.kt with the app's kotlinx-serialization-json JVM classpath.
+// Compile alongside siwc/{SiwcProtocol,SiwcUse,SiwcTextTask}.kt with the app's kotlinx-serialization-json JVM classpath.
 // Only synthetic data, never contacts OpenAI or reads a login.
 package com.Johnny.wcx.siwc
 
@@ -34,6 +34,16 @@ fun main() {
     }
     for (bad in listOf("", " ", "a".repeat(4097), "bad\u202Econtrol", "\u0000")) {
         fail(SiwcIssue.SIZE) { p.payload(models.first(), bad) }
+    }
+    val material = "  已取得分享许可的片段\n"
+    for (task in SiwcTextTask.entries) {
+        val body = Json.parseToJsonElement(p.textTaskPayload(models.first(), task, material)).jsonObject
+        check(body.keys == setOf("model", "store", "stream", "instructions", "input"))
+        check(body["store"] == JsonPrimitive(false) && body["instructions"] == JsonPrimitive(task.prompt))
+        val input = body.getValue("input").jsonArray.single().jsonObject
+        check(input["content"] == JsonPrimitive(material) && input["role"] == JsonPrimitive("user"))
+        for (bad in listOf("", "a".repeat(4097), "x\u202E", "x\u200B", "x\r"))
+            fail(SiwcIssue.SIZE) { p.textTaskPayload(models.first(), task, bad) }
     }
     val first = """{"type":"response.output_text.delta","delta":"sensitive"}"""
     val last = """{"type":"response.completed","response":{"status":"completed","error":null}}"""

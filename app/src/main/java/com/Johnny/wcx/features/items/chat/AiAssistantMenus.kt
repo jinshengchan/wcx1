@@ -31,6 +31,8 @@ import com.Johnny.wcx.ai.AiTool
 import com.Johnny.wcx.ai.MessageRendering
 import com.Johnny.wcx.ai.group.GroupDigestConfig
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiForegroundText
+import com.Johnny.wcx.features.ai.textTask
 import com.Johnny.wcx.features.ai.AiReplySettings
 import com.Johnny.wcx.features.ai.ReasoningEffort
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
@@ -228,19 +230,28 @@ internal fun showAiTool(
     momentsPost: AiMomentsComment.Post? = null,
 ) {
     if (!AiConfig.isMasterEnabled || !AiToolSettings.enabled(tool)) return
-    val selection = AiConfig.selection(AiConfig.Purpose.TOOLS)
-    if (selection == null) {
-        showToast(context, "请在「AI 助手 → 设置」选择工具模型")
+    val account = AiConfig.account()
+    if (account == null || (expectedAccount != null && account != expectedAccount)) {
+        showToast(context, "微信账号未就绪或已切换，请重新打开 AI 助手")
         return
     }
-    if (expectedAccount != null && selection.account != expectedAccount) {
-        showToast(context, "微信账号已切换，请重新打开 AI 助手")
+    val task = if (imageId == null && momentsPost == null && workGroup == null) tool.textTask() else null
+    val manualUse = task?.use
+    if (task != null && AiConfig.manualRoute(task.use, account)?.kind == AiConfig.ManualKind.CHATGPT) {
+        if (talker == null || AiAssistantTools.visible(talker)) AiForegroundText.open(context, account, task)
+        return
+    }
+    val selection = AiConfig.selection(AiConfig.Purpose.TOOLS, manualUse)?.takeIf { it.account == account }
+    if (selection == null) {
+        showToast(context, if (manualUse == null) "此工具仅支持原 API 配置，请在模型管理配置 API 服务。"
+            else "请在模型管理重新选择此手动用途的模型。")
         return
     }
     val draftFooter = if (talker != null && tool.allowsDraft && WeCurrentConversationApi.value == talker)
         WeCurrentConversationApi.chatFooter?.let { java.lang.ref.WeakReference(it) } else null
     fun current() = AiConfig.isMasterEnabled && AiConfig.account() == selection.account &&
-        AiToolSettings.enabled(tool) && (talker == null || AiAssistantTools.visible(talker))
+        AiToolSettings.enabled(tool) && (talker == null || AiAssistantTools.visible(talker)) &&
+        AiConfig.selection(AiConfig.Purpose.TOOLS, manualUse)?.id == selection.id
     showComposeDialog(context) {
         val scope = rememberCoroutineScope()
         var input by remember { mutableStateOf("") }
@@ -397,7 +408,7 @@ internal fun showAiTool(
                             scope.launch {
                                 try {
                                     val generated = withContext(Dispatchers.IO) {
-                                        val binding = checkNotNull(AiConfig.capture(AiConfig.Purpose.TOOLS)) {
+                                        val binding = checkNotNull(AiConfig.capture(AiConfig.Purpose.TOOLS, manualUse)) {
                                             "AI 助手已关闭或模型不可用"
                                         }
                                         check(binding.id == selection.id && binding.account == selection.account) {
@@ -416,7 +427,7 @@ internal fun showAiTool(
                                         }
                                         response
                                     }
-                                    check(current() && AiConfig.selection(AiConfig.Purpose.TOOLS)?.id == selection.id) {
+                                    check(current()) {
                                         "总开关或微信账号已变化"
                                     }
                                     when (generated) {

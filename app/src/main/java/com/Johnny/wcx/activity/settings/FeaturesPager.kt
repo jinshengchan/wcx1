@@ -191,16 +191,11 @@ internal fun FeaturesPager(
         listState.requestScrollToItem(0)
     }
 
-    fun fillSearchTerm(term: String, fromHistory: Boolean = false) {
-        submittedQuery = null
-        // History is inside the search box. A suggestion is a separate lazy item,
-        // so the field might be off-screen and cannot safely request focus yet.
-        if (fromHistory) focusRequester.requestFocus()
+    fun fillSearchTerm(term: String) {
         queryState.edit {
             replace(0, length, term)
             selection = TextRange(length)
         }
-        listState.requestScrollToItem(0)
     }
 
     // A back press while searching clears the query first (after the IME's own
@@ -286,7 +281,12 @@ internal fun FeaturesPager(
                 if (showHistory) {
                     FeatureSearchHistory(
                         terms = searchHistory,
-                        onChoose = { fillSearchTerm(it, fromHistory = true) },
+                        onChoose = { term ->
+                            submittedQuery = null
+                            focusRequester.requestFocus()
+                            fillSearchTerm(term)
+                            listState.requestScrollToItem(0)
+                        },
                         onRemove = { term ->
                             focusRequester.requestFocus()
                             saveHistory(removeFeatureSearchHistoryEntry(searchHistory, term))
@@ -331,15 +331,18 @@ internal fun FeaturesPager(
             }
         } else if (searching) {
             item(key = "feature-search-suggestions") {
-                CategoryDesignSection("搜索联想")
                 if (suggestions.isEmpty()) {
                     CategoryDesignEmpty("暂无联想词，可按「搜索」查看结果")
                 } else {
+                    Spacer(Modifier.height(8.dp))
                     suggestions.forEachIndexed { index, term ->
                         CategoryDesignCardItem(index, suggestions.size) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    .clickable(role = Role.Button) { fillSearchTerm(term) }
+                                    .clickable(role = Role.Button) {
+                                        fillSearchTerm(term)
+                                        submitSearch()
+                                    }
                                     .padding(horizontal = 13.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

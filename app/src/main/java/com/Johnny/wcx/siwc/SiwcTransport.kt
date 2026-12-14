@@ -43,8 +43,13 @@ internal object SiwcTransport {
             SiwcProtocol.models(source.readUtf8())
         }
 
-    suspend fun generate(token: String, model: SiwcModel, selected: String?): String {
-        val payload = SiwcProtocol.payload(model, selected)
+    suspend fun generate(token: String, model: SiwcModel, selected: String?): String =
+        respond(token, SiwcProtocol.payload(model, selected))
+
+    suspend fun generateText(token: String, model: SiwcModel, task: SiwcTextTask, preview: String): String =
+        respond(token, SiwcProtocol.textTaskPayload(model, task, preview))
+
+    private suspend fun respond(token: String, payload: String): String {
         val req = request(token, "responses", "text/event-stream")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return execute(req) { body ->

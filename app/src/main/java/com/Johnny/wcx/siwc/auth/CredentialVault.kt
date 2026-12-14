@@ -9,6 +9,7 @@ import android.system.Os
 import android.util.AtomicFile
 import com.Johnny.wcx.constants.PackageNames
 import com.Johnny.wcx.siwc.SiwcProtocol
+import com.Johnny.wcx.siwc.SiwcUse
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -96,25 +97,30 @@ internal class CredentialVault(context: Context) {
     // Only the validated slug goes in the sidecar; never put a label, token or raw ID in its path.
     private fun modelFile(scope: ByteArray) = AtomicFile(File(directory, "siwc-model-${scope.toHexString()}.bin"))
 
-    fun status(accounts: Accounts): SiwcAuth.Status {
+    fun status(accounts: Accounts, use: SiwcUse? = null): SiwcAuth.Status {
         val status = accounts.status()
         if (!status.planEnabled) return status
         return try {
-            val scope = accounts.modelScope()
-            val encrypted = modelFile(scope).readIfPresent() ?: return status
-            val clear = VaultCodec.decrypt(encrypted, key(false), scope)
-            val slug = try { clear.decodeToString() } finally { clear.fill(0) }
-            check(SiwcProtocol.validModelId(slug))
-            status.copy(defaultModel = slug)
+            // Only absence inherits the account default. A damaged or retired saved
+            // purpose choice must not silently use a different model.
+            val override = use?.let { readModel(accounts.modelScope(it)) }
+            status.copy(defaultModel = override ?: readModel(accounts.modelScope()), purposeSaved = override != null)
         } catch (_: Exception) {
-            // A damaged preference must neither lock out the user nor silently select a substitute.
             status.copy(defaultUnreadable = true)
         }
     }
 
-    fun saveDefault(accounts: Accounts, slug: String) {
+    private fun readModel(scope: ByteArray): String? {
+        val encrypted = modelFile(scope).readIfPresent() ?: return null
+        val clear = VaultCodec.decrypt(encrypted, key(false), scope)
+        val slug = try { clear.decodeToString() } finally { clear.fill(0) }
+        check(SiwcProtocol.validModelId(slug))
+        return slug
+    }
+
+    fun saveDefault(accounts: Accounts, slug: String, use: SiwcUse? = null) {
         require(SiwcProtocol.validModelId(slug))
-        val scope = accounts.modelScope()
+        val scope = accounts.modelScope(use)
         val clear = slug.encodeToByteArray()
         val encrypted = try { VaultCodec.encrypt(clear, key(false), scope) } finally { clear.fill(0) }
         modelFile(scope).writeAtomic(encrypted)
@@ -180,9 +186,9 @@ internal class CredentialVault(context: Context) {
 
 // The random installation host salts the opaque key. Binding it as GCM AAD also rejects
 // credentials or preferences copied from a different registration, including the same label.
-internal fun Accounts.modelScope(): ByteArray {
+internal fun Accounts.modelScope(use: SiwcUse? = null): ByteArray {
     val item = checkNotNull(active)
-    val parts = listOf("com.Johnny.wcx/siwc/model/v1", host, item.client, item.subject)
+    val parts = listOf("com.Johnny.wcx/siwc/model/v1", host, item.client, item.subject) + listOfNotNull(use?.name)
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(parts).encodeToByteArray())
 }
 

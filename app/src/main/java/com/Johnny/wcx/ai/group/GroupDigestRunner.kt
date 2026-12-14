@@ -3,6 +3,7 @@ package com.Johnny.wcx.ai.group
 
 import com.Johnny.wcx.ai.AiRunState
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.siwc.SiwcUse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -86,7 +87,7 @@ object GroupDigestRunner {
         val now = System.currentTimeMillis()
         val slot = if (manual) 0L else config.toSchedule()?.dueSlotEnd(now) ?: 0L
         if (!manual && slot == 0L) return
-        val binding = AiConfig.capture(purpose)?.takeIf { it.account == key.account }
+        val binding = AiConfig.capture(purpose, if (manual) SiwcUse.GROUP_DIGEST else null)?.takeIf { it.account == key.account }
         if (!AiConfig.isMasterEnabled) return
         if (binding == null || (manual && expectedBinding != null && expectedBinding != binding.id) ||
             (!manual && config.scheduleBinding != binding.id)
@@ -241,7 +242,7 @@ object GroupDigestRunner {
 
     private suspend fun ensureCurrent(key: GroupKey, binding: AiConfig.Binding) {
         currentCoroutineContext().ensureActive()
-        if (GroupDigestStore.accountId() != key.account || AiConfig.bindingId(purpose) != binding.id) {
+        if (GroupDigestStore.accountId() != key.account || !AiConfig.isCurrent(binding)) {
             throw CancellationException("Group digest account or model changed")
         }
     }

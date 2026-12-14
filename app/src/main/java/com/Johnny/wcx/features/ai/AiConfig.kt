@@ -8,6 +8,7 @@ import com.Johnny.wcx.features.items.chat.AiSuggestOverlay
 import com.Johnny.wcx.features.items.chat.ReplyProfiles
 import com.Johnny.wcx.features.items.chat.SmartReplyClient
 import com.Johnny.wcx.preferences.WePrefs
+import com.Johnny.wcx.siwc.SiwcUse
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -60,6 +62,35 @@ internal object AiConfig {
         GROUP_DIGEST("group_digest", SmartReplyClient.Owner.GROUP_DIGEST),
     }
 
+    enum class ManualKind { INHERIT, API, CHATGPT }
+
+    @Serializable
+    data class ManualRoute(
+        val kind: ManualKind = ManualKind.INHERIT,
+        val providerId: String = "",
+        val model: String = "",
+    ) {
+        fun valid(): Boolean = when (kind) {
+            ManualKind.INHERIT, ManualKind.CHATGPT -> providerId.isEmpty() && model.isEmpty()
+            ManualKind.API -> providerId.isNotBlank()
+        }
+    }
+
+    fun apiPurpose(use: SiwcUse): Purpose? = when (use) {
+        SiwcUse.SMART_REPLY -> null // its historic, shared ReplyProfiles slot stays in place
+        SiwcUse.FRIEND_SUGGEST -> Purpose.FRIEND_SUGGEST
+        SiwcUse.GROUP_DIGEST -> Purpose.GROUP_DIGEST
+        SiwcUse.TEXT_TOOLS, SiwcUse.DAILY_REPORT -> Purpose.TOOLS
+    }
+
+    private fun manualOwner(use: SiwcUse): SmartReplyClient.Owner = when (use) {
+        SiwcUse.SMART_REPLY -> SmartReplyClient.Owner.MANUAL
+        SiwcUse.FRIEND_SUGGEST -> SmartReplyClient.Owner.FRIEND_SUGGEST
+        SiwcUse.GROUP_DIGEST -> SmartReplyClient.Owner.GROUP_MANUAL
+        SiwcUse.TEXT_TOOLS -> SmartReplyClient.Owner.TOOLS_MANUAL
+        SiwcUse.DAILY_REPORT -> SmartReplyClient.Owner.DAILY_MANUAL
+    }
+
     class Binding internal constructor(
         val id: String,
         val account: String,
@@ -70,6 +101,7 @@ internal object AiConfig {
         internal val model: String,
         internal val protocol: AiWireProtocol,
         internal val options: AiServiceOptions,
+        internal val manualUse: SiwcUse? = null,
     )
 
     data class Selection(
@@ -122,36 +154,82 @@ internal object AiConfig {
         val key = pref(account, purpose)
         if (WePrefs.getStringOrDef(key, "") == id) return true
         WePrefs.putString(key, id)
-        Purpose.entries.filter { it.key == purpose.key }.forEach { SmartReplyClient.cancel(it.owner) }
+        Purpose.entries.filter { it.key == purpose.key && it != Purpose.FRIEND_SUGGEST }
+            .forEach { SmartReplyClient.cancel(it.owner) }
+        SiwcUse.entries.filter {
+            apiPurpose(it)?.key == purpose.key && manualRoute(it, account)?.kind == ManualKind.INHERIT
+        }.forEach { SmartReplyClient.cancel(manualOwner(it)) }
         return true
     }
 
+    // Separate from the original provider keys/fingerprints used by automatic runs.
+    private fun manualKey(account: String, use: SiwcUse) = "ai_workbench_manual_${use.name}_${fingerprint(account)}"
+
+    private fun readManual(use: SiwcUse, account: String): ManualRoute? = runCatching {
+        val saved = WePrefs.getStringOrDef(manualKey(account, use), "")
+        if (saved.isEmpty()) ManualRoute() else Json.decodeFromString<ManualRoute>(saved).takeIf(ManualRoute::valid)
+    }.getOrNull()
+
+    fun manualRoute(use: SiwcUse, expectedAccount: String): ManualRoute? {
+        if (apiPurpose(use) == null || expectedAccount.isBlank() || account() != expectedAccount) return null
+        return readManual(use, expectedAccount).takeIf { account() == expectedAccount }
+    }
+
+    fun chooseManual(use: SiwcUse, route: ManualRoute, expectedAccount: String): Boolean {
+        if (apiPurpose(use) == null || expectedAccount.isBlank() || account() != expectedAccount || !route.valid()) return false
+        if (route.kind == ManualKind.API) {
+            val profile = ReplyProfiles.read().providers.firstOrNull { it.id == route.providerId } ?: return false
+            if (route.model.isNotEmpty() && route.model !in modelOptions(profile)) return false
+        }
+        if (account() != expectedAccount) return false
+        if (readManual(use, expectedAccount) != route) {
+            if (account() != expectedAccount) return false
+            val value = if (route.kind == ManualKind.INHERIT) "" else Json.encodeToString(route)
+            WePrefs.putString(manualKey(expectedAccount, use), value)
+            if (readManual(use, expectedAccount) != route) return false
+            SmartReplyClient.cancel(manualOwner(use))
+        }
+        return true
+    }
+
+    fun modelOptions(provider: ReplyProfiles.Provider): List<String> =
+        (listOf(provider.model) + provider.options.favorites + provider.models).filter(String::isNotBlank).distinct()
+
     fun isConfigured(purpose: Purpose): Boolean = bindingId(purpose) != null
 
-    fun bindingId(purpose: Purpose): String? = selection(purpose)?.id
+    fun bindingId(purpose: Purpose, manualUse: SiwcUse? = null): String? = selection(purpose, manualUse)?.id
 
-    fun selection(purpose: Purpose): Selection? = account()?.let { resolve(purpose, it) }?.let {
+    fun selection(purpose: Purpose, manualUse: SiwcUse? = null): Selection? = account()?.let { account ->
+        resolve(purpose, account, manualUse)?.takeIf { account() == account }
+    }?.let {
         Selection(it.id, it.account, it.providerName, it.model, it.endpoint.host)
     }
 
-    fun capture(purpose: Purpose): Binding? = if (isMasterEnabled) {
-        WeDatabaseApi.currentAiAccount()?.let { resolve(purpose, it) }
+    fun capture(purpose: Purpose, manualUse: SiwcUse? = null): Binding? = if (isMasterEnabled) {
+        WeDatabaseApi.currentAiAccount()?.let { resolve(purpose, it, manualUse) }
     } else null
 
-    private fun resolve(purpose: Purpose, account: String): Binding? {
-        val id = WePrefs.getStringOrDef(pref(account, purpose), "")
+    private fun resolve(purpose: Purpose, account: String, manualUse: SiwcUse? = null): Binding? {
+        val route = if (manualUse == null) ManualRoute() else {
+            if (apiPurpose(manualUse) != purpose) return null
+            manualRoute(manualUse, account) ?: return null
+        }
+        if (route.kind == ManualKind.CHATGPT) return null
+        val id = if (route.kind == ManualKind.API) route.providerId else WePrefs.getStringOrDef(pref(account, purpose), "")
         val provider = ReplyProfiles.read().providers.firstOrNull { it.id == id } ?: return null
-        if (!provider.hasCredentials || provider.model.isBlank()) return null
-        val endpoint = runCatching { provider.protocol.endpoint(provider.url, provider.model) }.getOrNull() ?: return null
+        if (route.model.isNotEmpty() && route.model !in modelOptions(provider)) return null
+        val model = route.model.ifEmpty { provider.model }
+        if (!provider.hasCredentials || model.isBlank()) return null
+        val endpoint = runCatching { provider.protocol.endpoint(provider.url, model) }.getOrNull() ?: return null
         val fingerprint = if (provider.protocol == AiWireProtocol.CHAT) {
-            fingerprint(provider.id, endpoint.toString(), provider.model)
+            fingerprint(provider.id, endpoint.toString(), model)
         } else {
-            fingerprint(provider.id, endpoint.toString(), provider.model, provider.protocol.id)
+            fingerprint(provider.id, endpoint.toString(), model, provider.protocol.id)
         }
         // A custom header may select a different organisation/tenant: require a new schedule consent.
         val idWithHeaders = if (provider.options.headers.isBlank()) fingerprint else this.fingerprint(fingerprint, provider.options.headers)
-        return Binding(idWithHeaders, account, purpose, provider.name, endpoint, provider.key, provider.model,
-            provider.protocol, provider.options)
+        return Binding(idWithHeaders, account, purpose, provider.name, endpoint, provider.key, model,
+            provider.protocol, provider.options, manualUse)
     }
 
     private fun fingerprint(vararg fields: String): String = MessageDigest.getInstance("SHA-256")
@@ -159,7 +237,7 @@ internal object AiConfig {
         .joinToString("") { "%02x".format(it) }
 
     fun isCurrent(binding: Binding): Boolean {
-        val current = capture(binding.purpose) ?: return false
+        val current = capture(binding.purpose, binding.manualUse) ?: return false
         return current.account == binding.account && current.id == binding.id && current.apiKey == binding.apiKey && current.options == binding.options
     }
 
@@ -244,7 +322,8 @@ internal object AiConfig {
             currentCoroutineContext().ensureActive()
             if (!isCurrent(binding) || !canContinue()) return null
             try {
-                return SmartReplyClient.request(request, binding.purpose.owner, timeoutMs, sent, hasImageInput, hasToolInput)
+                val owner = binding.manualUse?.let(::manualOwner) ?: binding.purpose.owner
+                return SmartReplyClient.request(request, owner, timeoutMs, sent, hasImageInput, hasToolInput)
             } catch (failure: SmartReplyClient.Failure) {
                 val rejected = sent.intersect(failure.rejectedParameters)
                 if (failure.rejectedImageInput || failure.rejectedToolInput || rejected.isEmpty()) throw failure

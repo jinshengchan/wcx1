@@ -10,7 +10,11 @@ import android.view.ViewGroup
 import com.Johnny.wcx.ai.AiProfileStore
 import com.Johnny.wcx.ai.AiRunState
 import com.Johnny.wcx.ai.AiSuggestEngine
+import com.Johnny.wcx.ai.AiAssistantTools
 import com.Johnny.wcx.features.ai.AiConfig
+import com.Johnny.wcx.features.ai.AiForegroundText
+import com.Johnny.wcx.siwc.SiwcTextTask
+import com.Johnny.wcx.siwc.SiwcUse
 import com.Johnny.wcx.features.ai.AiCueSound
 import com.Johnny.wcx.features.api.ui.WeChatMessageViewApi
 import com.Johnny.wcx.features.api.ui.WeCurrentConversationApi
@@ -79,11 +83,30 @@ object AiSuggestGesture : ApiFeature() {
         if (!AiToolSettings.doubleTapEnabled) return
         val talker = conversation(activity, footer) ?: return
         if (!isCurrentFooter(activity, footer, talker)) return
+        val account = AiConfig.account() ?: return
+        val manual = AiConfig.manualRoute(SiwcUse.FRIEND_SUGGEST, account) ?: return
+        if (manual.kind == AiConfig.ManualKind.CHATGPT) {
+            if (!AiAssistantTools.visible(talker)) return
+            AiSuggestOverlay.dismiss()
+            val seq = ++sequence
+            scope.launch {
+                // Only the existing per-friend double-tap opt-in is consulted; never
+                // attach the friend identity, archive fields, or any conversation text.
+                val optedIn = withContext(Dispatchers.IO) {
+                    AiProfileStore.readProfile(talker, account)?.suggestEnabled == true
+                }
+                if (optedIn && isActive && AiToolSettings.doubleTapEnabled && seq == sequence &&
+                    isCurrentFooter(activity, footer, talker) && conversation(activity, footer) == talker &&
+                    AiAssistantTools.visible(talker)
+                ) AiForegroundText.open(activity, account, SiwcTextTask.FRIEND_SUGGEST)
+            }
+            return
+        }
         if (AiSuggestOverlay.refreshFor(footer, talker)) return
         val seq = ++sequence
         scope.launch {
             val lookup = withContext(Dispatchers.IO) {
-                val account = AiProfileStore.accountId() ?: return@withContext null
+                if (AiProfileStore.accountId() != account) return@withContext null
                 val profile = AiProfileStore.readProfile(talker, account)?.takeIf { it.suggestEnabled }
                     ?: return@withContext null
                 val failure = when {
