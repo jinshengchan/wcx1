@@ -138,3 +138,32 @@ normalHidden.stop();assert.ok(normalHidden.hidden(ownHidden));
 const reused=fixture();const reusedAd=reused.node('DIV','js_bottom_ad_area','','block');
 for(let i=0;i<20;i++){reused.run();reused.pagehide();assert.equal(reused.styleCount(),0);assert.ok(!reused.hidden(reusedAd));}
 console.log('PASS: short article paths, untouched site styles, 20 reuse cycles.');
+
+// Phone-log qj template, exact match and late insertions; preserve article/other embeds.
+const qj = fixture('mp.weixin.qq.com','/s/example');
+const qjContent = qj.node('DIV','js_content');
+const qjWrapper = qj.node('MPCPC','','','block'); qjWrapper.parentElement = qjContent;
+const qjUrl = 'https://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html';
+const qjFrame = qj.node('IFRAME','',qjUrl); qjFrame.parentElement = qjWrapper;
+const wrong = [
+  'https://wxa.wxs.qq.com.example.com/tmpl/qj/base_tmpl.html',
+  'https://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html.old',
+  'https://wxa.wxs.qq.com:8080/tmpl/qj/base_tmpl.html',
+].map(url => qj.node('IFRAME','',url));
+assert.equal(qj.run().hidden,2);
+assert.ok(qj.hidden(qjWrapper) && qj.hidden(qjFrame));
+assert.ok(qj.styleText().includes('iframe[src="' + qjUrl + '"]'));
+assert.ok(!qj.hidden(qjContent));
+assert.ok(wrong.every(frame => !qj.hidden(frame)));
+const qjBottom = qj.node('DIV'); qjBottom.className = 'mpda_bottom_container';
+const qjBottomFrame = qj.node('IFRAME','','//wxa.wxs.qq.com/tmpl/qj/base_tmpl.html?slot=bottom');
+qjBottomFrame.parentElement = qjBottom;
+qj.mutate(); assert.ok(qj.hidden(qjBottom) && qj.hidden(qjBottomFrame));
+qj.stop(); assert.equal(qj.styleCount(),0);
+assert.equal(qjWrapper.style.getPropertyValue('display'),'block');
+assert.ok(!qj.hidden(qjFrame) && !qj.hidden(qjBottom));
+const qjUpgrade = fixture(); let qhStopped = 0;
+qjUpgrade.window.__wcxArticleAdV8 = {revision:'qh1',stop(){qhStopped++; delete qjUpgrade.window.__wcxArticleAdV8;}};
+qjUpgrade.node('IFRAME','',qjUrl);
+assert.equal(qjUpgrade.run().hidden,1); assert.equal(qhStopped,1);
+console.log('PASS: exact qj match, article siblings, delayed ad, observer upgrade and switch-off restoration.');

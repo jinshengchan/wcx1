@@ -3,327 +3,234 @@ package com.Johnny.wcx.features.items.system
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import java.util.Collections
-import java.util.WeakHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import com.Johnny.wcx.features.api.ui.WeWebViewApi
+import android.webkit.ValueCallback
+import com.Johnny.wcx.features.api.net.WePacketManager
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
 import com.Johnny.wcx.utils.TargetProcesses
 import com.Johnny.wcx.utils.WeLogger
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedHelpers
+import java.lang.ref.WeakReference
+import java.lang.reflect.Method
+import java.util.WeakHashMap
+import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
-/**
- * 文章广告探针（诊断版，只读）。
- *
- * 背景：包拦截已证实清不掉文章底部与留言流里的广告（广告由文章页 WebView 内的 JS
- * 直连广告服务器填充，不经过微信 CGI 管线）。本探针回答动手前必须知道的三件事：
- * 1. 文章页 WebView 到底在哪个进程（主进程还是 :tools）；
- * 2. 文章页广告在 DOM 里长什么样（底部固定位与留言流懒加载位各用什么标记）；
- * 3. 底部广告卡在 DOM 里是否真与正文、留言区独立嵌套。
- *
- * 做法：挂 Activity.onResume，遍历窗口找 WebView，只对 mp.weixin.qq.com 的页面
- * 用 WeWebViewApi.evaluateJavascript 跑一段只读 JS，把含“广告”标记的最内层元素
- * （标签、class、id、文本片段）与数量打到 info 日志。什么都不隐藏、不改页面。
- * 多次采样（1s / 3s / 6s / 12s / 25s / 45s / 75s / 120s）覆盖滚动懒加载；
- * 同一页面结果不变时不重复打日志。诊断结束即废弃，不要合入 master。
- *
- * v2：每次采样都打一行 probe sample（不管有没有文章页），含 Activity 名、
- * WebView 数量与全部 WebView 的 URL——阴性结果也能定位：是没打开文章、
- * 还是文章页在探针够不到的地方。
- *
- * v3：v2 实测文章页在主进程 TmplWebViewMMUI，WebView 每次都找到 1 个，
- * 但 getUrl 一直返回空，导致 mp 域名过滤把采样全扔掉。因此 v3 不再依赖 URL：
- * 只要 Activity 是 TmplWebViewMMUI，就对每个 WebView 节点直接跑 JS；
- * 采样行同时打节点类名（区分真 WebView 还是名字含 WebView 的容器）。
- * 遍历也不再在 WebView 节点处停下，容器里的真 WebView 也能被收到。
- *
- * v4：v3 实测文章页树里只有 4 个界面壳，没有真 WebView——爬树这条路到头了。
- * 改钩三类 WebView 的全部构造方法，真 WebView 一创建就抓住实例直接跑 JS，
- * 不管它挂在哪个窗口、哪个进程；另加文章页完整视图树类名清单，看正文到底
- * 由什么渲染。Jim 实测是快速连刷多篇文章不停留，因此捕获与树清单都放在
- * 打开后 1s/3s 的早期采样，不依赖 2 分钟停留。
- */
+/** Opt-in, passive evidence. It neither enables filters nor changes packets or WebView state. */
 @Feature(
     name = "文章广告探针",
     categories = ["调试"],
-    description = "诊断用：记录文章页广告 DOM 标记，不隐藏任何东西"
+    description = "只读诊断：记录文章广告位、候选请求路径与 21909 广告字段名；不含正文和参数，不读取跨域框架内部请求"
 )
 object ArticleAdProbe : SwitchFeature() {
-
     private const val TAG = "ArticleAdProbe"
+    private val articleUrl = Regex("""https?://mp\.weixin\.qq\.com/(?:s(?:/[A-Za-z0-9_-]+)?/?|mp/appmsg/show)(?:[?#].*)?""")
+    private val delays = longArrayOf(550L, 1_500L, 3_000L, 6_000L, 12_000L, 25_000L, 45_000L)
+    override val defaultEnabled = false
+    override val shouldLoadInCurrentProcess: Boolean
+        get() = TargetProcesses.isInMain || TargetProcesses.currentType == TargetProcesses.PROC_TOOLS
 
-    // v6 隐藏测试默认关闭高频探针；需要诊断时由用户手动启用。
-    override val defaultEnabled: Boolean = false
-
-    // 探针要自己发现文章页在哪个进程，因此全部进程都加载。
-    override val shouldLoadInCurrentProcess: Boolean = true
-
-    // JS 探针：返回含“广告”标记的最内层元素（标签、class、id、文本片段）与总数。
-    // 只读，不改动页面。文本片段截 24 字，避免日志过长。
-    // v5：每个最内层节点再带往上 6 层祖先链（tag.class#id），用来定广告卡容器。
-    // v6：再枚举全部 iframe（来源、尺寸、视口位置、是否可见）——可见广告卡不在
-    // 顶层文档文字里，最大可能是跨域 iframe，藏 iframe 本身不需要读里面。
-    private const val PROBE_JS = """(function(){var nodes=[];var total=0;var all=document.getElementsByTagName('*');for(var i=0;i<all.length;i++){var el=all[i];if(/^(SCRIPT|STYLE|NOSCRIPT)$/.test(el.tagName))continue;var t=el.textContent||'';if(t.indexOf('广告')<0)continue;total++;var childHas=false;for(var j=0;j<el.children.length;j++){if((el.children[j].textContent||'').indexOf('广告')>=0){childHas=true;break;}}if(!childHas){var cls=(typeof el.className==='string')?el.className:'';var txt=t.replace(/\s+/g,' ').substring(0,24);var chain=[];var p=el;for(var k=0;k<6&&p;k++){var pc=(typeof p.className==='string')?p.className:'';chain.push(p.tagName+'.'+pc.substring(0,40)+'#'+(p.id||''));p=p.parentElement;}nodes.push(el.tagName+'|'+cls+'|'+(el.id||'')+'|'+txt+'|chain:'+chain.join('>'));if(nodes.length>=30)break;}}var frs=[];var ifs=document.getElementsByTagName('iframe');for(var i=0;i<ifs.length;i++){var f=ifs[i];var rt=null;try{rt=f.getBoundingClientRect();}catch(e){}var chain=[];var p=f;for(var k=0;k<5&&p;k++){chain.push(p.tagName+'#'+(p.id||'')+'.'+(typeof p.className==='string'?p.className.substring(0,80):''));p=p.parentElement;}frs.push({chain:chain,src:(f.src||'').substring(0,120),w:f.clientWidth,h:f.clientHeight,top:rt?Math.round(rt.top):-1,vis:!!f.offsetParent});if(frs.length>=30)break;}return JSON.stringify({href:location.href,title:document.title,adRelated:total,adNodes:nodes,iframes:frs});})()"""
-
-    // 采样延迟（毫秒）：覆盖打开后滚动懒加载的时间窗。
-    private val SAMPLE_DELAYS = longArrayOf(1000L, 3000L, 6000L, 12000L, 25000L, 45000L, 75000L, 120000L)
-
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    // key：WebView 身份 + 页面 URL；value：上次打过的 adNodes 结果。结果不变不重复打日志。
-    private val lastResults = mutableMapOf<String, String>()
-    private val lastResultsLock = Any()
-
-    // v4：构造方法捕获的真 WebView 实例（弱引用，实例回收后自动移除）。
-    private val captured = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
-    private val capturedLock = Any()
-
-    // v6 后补（与隐藏版 v3 同因）：连续跑 JS 失败的次数；同一时间只跑一个扫线程。
-    // 捕获集合会越积越多（实测 45 秒内从 5 涨到 10，v2 日志里到过 21 个），每次扫
-    // 都要挨个对已销毁的旧页面跑 JS，扫的线程越堆越多。连续 2 次失败即踢出。
-    private val failCounts = Collections.synchronizedMap(WeakHashMap<Any, Int>())
-    private val sweepRunning = AtomicBoolean(false)
+    @Volatile private var active: Session? = null
 
     override fun onEnable() {
-        registerUnhook(
-            XposedHelpers.findAndHookMethod(
-                Activity::class.java,
-                "onResume",
-                object : XC_MethodHook() {
+        val session = Session()
+        for (method in listOf("onResume", "onPause")) {
+            registerUnhook(XposedHelpers.findAndHookMethod(
+                Activity::class.java, method, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val activity = param.thisObject as? Activity ?: return
-                        runCatching { scheduleProbe(activity) }
-                            .onFailure { WeLogger.w(TAG, "scheduleProbe failed", it) }
+                        val name = activity.javaClass.name
+                        if (!name.startsWith("com.tencent.mm.") ||
+                            !(name.endsWith(".TmplWebViewMMUI") || name.endsWith(".WebViewUI"))
+                        ) return
+                        if (method == "onResume") session.resume(activity) else session.pause(activity)
                     }
                 }
-            )
-        )
-        // v4：钩三类 WebView 的全部构造方法，真 WebView 一创建就抓住实例，
-        // 不管它挂在哪个窗口、哪个进程。类不存在（如 smtt）就记一行跳过。
-        for (className in listOf(
-            "android.webkit.WebView",
-            "com.tencent.xweb.WebView",
-            "com.tencent.smtt.sdk.WebView"
-        )) {
-            runCatching {
-                val clazz = Class.forName(className)
-                val hook = object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val wv = param.thisObject ?: return
-                        synchronized(capturedLock) { captured.add(wv) }
-                        WeLogger.i(
-                            TAG,
-                            "probe webview created: process=${TargetProcesses.currentName} class=$className"
-                        )
+            ))
+        }
+        active = session
+        if (TargetProcesses.isInMain) WePacketManager.articleAdObserver = session::observe
+    }
+
+    override fun onDisable() {
+        val session = active
+        active = null
+        WePacketManager.articleAdObserver = null
+        session?.close()
+    }
+
+    private class Session {
+        private val handler = Handler(Looper.getMainLooper())
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val pending = Semaphore(2)
+        private val packetBudget = Budget(30)
+        private val pageBudget = Budget(40)
+        private var foreground: Page? = null // main thread only
+        private fun current() = active === this && configuredEnabled
+
+        fun observe(bytes: ByteArray) {
+            if (!current() || !packetBudget.take() || !pending.tryAcquire()) return
+            // Decouple bounded parsing from the response dispatcher; no reference to its
+            // buffer survives the callback. Do not enqueue unlimited work if the host is busy.
+            val snapshot = if (bytes.size <= ArticleAdSignals.MAX_PACKET_BYTES) bytes.copyOf() else null
+            scope.launch {
+                if (!current()) return@launch
+                val result = snapshot?.let(ArticleAdSignals::response) ?: "oversize"
+                if (current()) WeLogger.i(TAG, "network cgi=21909 before-filter unbound $result")
+            }.invokeOnCompletion { pending.release() }
+        }
+
+        fun resume(activity: Activity) {
+            if (!current()) return
+            foreground?.let { handler.removeCallbacksAndMessages(it) }
+            val page = Page(activity)
+            foreground = page
+            val start = SystemClock.uptimeMillis()
+            for (delay in delays) {
+                handler.postAtTime({
+                    if (current() && foreground === page && SystemClock.uptimeMillis() <= page.deadline) {
+                        runCatching { sample(page) }
                     }
-                }
-                XposedBridge.hookAllConstructors(clazz, hook).forEach { registerUnhook(it) }
-            }.onFailure {
-                WeLogger.i(TAG, "probe ctor hook unavailable: $className")
+                }, page, start + delay)
             }
         }
-        // v4：无 Activity 进程（如 xweb 特权进程）里的捕获实例也定期扫一次。
-        scheduleCapturedSweep()
-        WeLogger.i(TAG, "probe enabled in process ${TargetProcesses.currentName}")
-    }
 
-    // v4：每 15 秒扫一次捕获集合；空集合静默，不打日志。
-    private fun scheduleCapturedSweep() {
-        mainHandler.postDelayed({
-            runCatching { sweepCaptured("sweep") }
-            scheduleCapturedSweep()
-        }, 15000L)
-    }
-
-    // v4：对捕获的真 WebView 跑 JS，广告 DOM 结果去重后打日志。
-    private fun sweepCaptured(tag: String) {
-        val list = synchronized(capturedLock) { captured.filterNotNull() }
-        if (list.isEmpty()) return
-        if (!sweepRunning.compareAndSet(false, true)) return
-        Thread {
-            try {
-                runCatching {
-                    val classes = list.map { it.javaClass.name.substringAfterLast('.') }
-                    WeLogger.i(
-                        TAG,
-                        "probe captured $tag: process=${TargetProcesses.currentName} count=${list.size} " +
-                            "classes=[" + classes.joinToString("; ") + "]"
-                    )
-                    for (wv in list) {
-                        val url = runCatching { WeWebViewApi.getUrl(wv, 5000L) }.getOrNull()
-                        val result = runCatching {
-                            WeWebViewApi.evaluateJavascript(wv, PROBE_JS, 8000L)
-                        }.getOrNull()
-                        if (result == null) {
-                            val c = (failCounts[wv] ?: 0) + 1
-                            if (c >= 2) {
-                                synchronized(capturedLock) { captured.remove(wv) }
-                                failCounts.remove(wv)
-                                WeLogger.i(
-                                    TAG,
-                                    "probe pruned dead webview: $tag class=${wv.javaClass.name}"
-                                )
-                            } else {
-                                failCounts[wv] = c
-                            }
-                            WeLogger.i(
-                                TAG,
-                                "probe captured eval failed: $tag url=${url ?: "?"} class=${wv.javaClass.name}"
-                            )
-                            continue
-                        }
-                        failCounts.remove(wv)
-                        logAdDomIfChanged(
-                            System.identityHashCode(wv).toString() + "|" + (url ?: "captured"),
-                            "probe captured adDom: $tag url=${url ?: "?"} result=$result"
-                        )
-                    }
-                }.onFailure { WeLogger.w(TAG, "sweepCaptured failed", it) }
-            } finally {
-                sweepRunning.set(false)
-            }
-        }.start()
-    }
-
-    // 广告 DOM 结果去重：同一实例同一结果只打一次。
-    private fun logAdDomIfChanged(key: String, line: String) {
-        val changed = synchronized(lastResultsLock) {
-            val prev = lastResults[key]
-            if (prev != line) {
-                lastResults[key] = line
-                true
-            } else {
-                false
+        fun pause(activity: Activity) {
+            val page = foreground ?: return
+            if (page.owner.get() === activity) {
+                foreground = null
+                handler.removeCallbacksAndMessages(page)
             }
         }
-        if (changed) WeLogger.i(TAG, line)
-    }
 
-    private fun scheduleProbe(activity: Activity) {
-        val decor = activity.window?.decorView ?: return
-        for (delay in SAMPLE_DELAYS) {
-            mainHandler.postDelayed({
-                runCatching { probeOnce(activity, decor, delay) }
-                    .onFailure { WeLogger.w(TAG, "probeOnce failed", it) }
-            }, delay)
+        fun close() {
+            scope.cancel()
+            handler.removeCallbacksAndMessages(null)
+        }
+
+        // Prefer the resumed window's view tree. A preloaded article may have no useful
+        // native URL, so JS verifies the current origin and article path in all cases.
+        private fun sample(page: Page) {
+            val activity = page.owner.get() ?: return
+            if (activity.isDestroyed || activity.isFinishing) return
+            val root = activity.window?.decorView ?: return
+            val token = root.windowToken ?: return
+            val queue = ArrayDeque<View>()
+            val checked = mutableSetOf<View>()
+            val missing = mutableSetOf<Class<*>>()
+            queue.add(root)
+            val attempted = mutableSetOf<View>()
+            var count = 0
+            while (queue.isNotEmpty() && checked.size < 512 && count < 4) {
+                val view = queue.removeFirst()
+                if (!checked.add(view) || !view.isShown || view.windowToken !== token) continue
+                if (view is ViewGroup) {
+                    for (index in 0 until view.childCount) {
+                        if (queue.size >= 512) break
+                        view.getChildAt(index)?.let { queue.add(it) }
+                    }
+                }
+                if (view.javaClass in missing) continue
+                val method = evaluator(view)
+                if (method == null) {
+                    missing.add(view.javaClass)
+                    continue
+                }
+                evaluate(page, view, method, bound = true)
+                attempted.add(view)
+                count++
+            }
+
+            // A TmplWebViewMMUI shell may have no actual WebView in its tree. Fall back
+            // only here, never for arbitrary activities. An off-window template is NOT
+            // proof that the user is reading that particular article; label it separately.
+            if (!activity.javaClass.name.endsWith(".TmplWebViewMMUI") ||
+                (count > 0 && (page.boundResult || !page.sampled))
+            ) {
+                page.sampled = true
+                return
+            }
+            page.sampled = true
+            // Rotate through the small weak cache: the first four may all be empty preload
+            // shells. Skip already inspected or unrelated hosts before spending the JS budget.
+            val views = ArticleAdHider.probeCandidates()
+            var probes = 0
+            for (offset in views.indices) {
+                val view = views[page.cursor++ % views.size]
+                if (view in attempted) continue
+                val nativeUrl = runCatching { view.javaClass.getMethod("getUrl").invoke(view) as? String }.getOrNull()
+                if (!nativeUrl.isNullOrBlank() && nativeUrl != "about:blank" &&
+                    !nativeUrl.startsWith("https://mp.weixin.qq.com/__tmpl__/") &&
+                    !articleUrl.matches(nativeUrl)
+                ) continue
+                val method = evaluator(view) ?: continue
+                evaluate(page, view, method, bound = false)
+                if (++probes == 4) break
+            }
+        }
+
+        private fun evaluator(view: View): Method? = runCatching {
+            view.javaClass.getMethod("evaluateJavascript", String::class.java, ValueCallback::class.java)
+        }.getOrNull()
+
+        private fun evaluate(page: Page, view: View, method: Method, bound: Boolean) {
+            val ref = WeakReference(view)
+            val request = ++page.sequence
+            page.requests[view] = request
+            val callback = ValueCallback<String> { raw ->
+                if (raw == null || raw.length > 1024 || active !== this) return@ValueCallback
+                handler.post {
+                    val webView = ref.get() ?: return@post
+                    val owner = page.owner.get() ?: return@post
+                    if (!current() || foreground !== page || page.requests[webView] != request ||
+                        owner.isFinishing || owner.isDestroyed || SystemClock.uptimeMillis() > page.deadline
+                    ) return@post
+                    val token = owner.window?.decorView?.windowToken ?: return@post
+                    if (bound && webView.windowToken !== token) return@post
+                    val summary = ArticleAdSignals.page(raw) ?: return@post
+                    if (bound) page.boundResult = true
+                    val label = if (bound) "window" else "unbound"
+                    val line = "$label $summary"
+                    if (page.reported.add(line) && pageBudget.take()) WeLogger.i(TAG, line)
+                }
+            }
+            if (!current()) return
+            runCatching { method.invoke(view, ArticleAdSignals.pageScript, callback) }
         }
     }
 
-    private fun probeOnce(activity: Activity, decor: View, delay: Long) {
-        // 后台线程跑：WeWebViewApi.evaluateJavascript 会阻塞等 JS 回调，不能占主线程。
-        Thread {
-            runCatching {
-                val webViews = mutableListOf<Any>()
-                collectWebViews(decor, webViews)
-                val urls = webViews.map { wv ->
-                    runCatching { WeWebViewApi.getUrl(wv, 5000L) }.getOrNull()
-                }
-                // v2 无条件采样日志：每次采样都打，不管有没有文章页。
-                // v3 加节点类名：区分真 WebView 还是名字含 WebView 的容器。
-                val classes = webViews.map { it.javaClass.name.substringAfterLast('.') }
-                WeLogger.i(
-                    TAG,
-                    "probe sample: delay=${delay}ms process=${TargetProcesses.currentName} " +
-                        "activity=${activity.javaClass.simpleName} webviews=${webViews.size} " +
-                        "classes=[" + classes.joinToString("; ") + "] " +
-                        "urls=[" + urls.joinToString("; ") { (it ?: "?").take(100) } + "]"
-                )
-                // v3：文章页不依赖 URL。TmplWebViewMMUI 就是文章页 Activity，
-                // 对它的每个 WebView 节点都直接跑 JS；其它页面仍用 mp 域名过滤。
-                val isArticlePage = activity.javaClass.name.contains("TmplWebViewMMUI")
-                // v4：文章页打开后 1 秒就扫一次捕获集合（Jim 刷文章不停留，等不到长采样）；
-                // 3 秒时再打一张完整视图树类名清单，看正文到底由什么渲染。
-                if (isArticlePage && delay == 1000L) {
-                    sweepCaptured("resume-1s")
-                }
-                if (isArticlePage && delay == 3000L) {
-                    val counts = LinkedHashMap<String, Int>()
-                    var total = 0
-                    val stack = ArrayDeque<View>()
-                    stack.add(decor)
-                    while (stack.isNotEmpty()) {
-                        val v = stack.removeFirst()
-                        total++
-                        val name = v.javaClass.name.substringAfterLast('.')
-                        counts[name] = (counts[name] ?: 0) + 1
-                        if (v is ViewGroup) {
-                            for (i in 0 until v.childCount) {
-                                stack.add(v.getChildAt(i))
-                            }
-                        }
-                    }
-                    val top = counts.entries.sortedByDescending { it.value }.take(80)
-                        .joinToString("; ") { "${it.key}x${it.value}" }
-                    WeLogger.i(
-                        TAG,
-                        "probe tree: activity=TmplWebViewMMUI total=$total classes=[$top]"
-                    )
-                }
-                for ((wv, url) in webViews.zip(urls)) {
-                    if (!isArticlePage && (url == null || !url.contains("mp.weixin.qq.com"))) continue
-                    val key = System.identityHashCode(wv).toString() + "|" + (url ?: "tmpl")
-                    synchronized(lastResultsLock) {
-                        if (!lastResults.containsKey(key)) {
-                            WeLogger.i(
-                                TAG,
-                                "probe found article webview: process=${TargetProcesses.currentName} " +
-                                    "activity=${activity.javaClass.name} url=${url ?: "?"} " +
-                                    "class=${wv.javaClass.name}"
-                            )
-                            lastResults[key] = ""
-                        }
-                    }
-                    val result = runCatching {
-                        WeWebViewApi.evaluateJavascript(wv, PROBE_JS, 8000L)
-                    }.getOrNull()
-                    if (result == null) {
-                        WeLogger.i(
-                            TAG,
-                            "probe eval failed: delay=${delay}ms url=${url ?: "?"} " +
-                                "class=${wv.javaClass.name}"
-                        )
-                        continue
-                    }
-                    val changed = synchronized(lastResultsLock) {
-                        val prev = lastResults[key]
-                        if (prev != result) {
-                            lastResults[key] = result
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (changed) {
-                        WeLogger.i(TAG, "probe adDom: delay=${delay}ms url=$url result=$result")
-                    }
-                }
-            }.onFailure { WeLogger.w(TAG, "probe thread failed", it) }
-        }.start()
+    private class Page(activity: Activity) {
+        val owner = WeakReference(activity)
+        val requests = WeakHashMap<View, Int>()
+        val reported = mutableSetOf<String>()
+        val deadline = SystemClock.uptimeMillis() + delays.last() + 2_000
+        var cursor = 0
+        var sampled = false
+        var boundResult = false
+        var sequence = 0
     }
 
-    // v3：名字含 WebView 的节点都收下，同时继续往里走——容器节点里可能还包着真 WebView，
-    // v2 在第一个 WebView 节点处停下，可能只收到容器而错过里面的真 WebView。
-    private fun collectWebViews(root: View, out: MutableList<Any>) {
-        val stack = ArrayDeque<View>()
-        stack.add(root)
-        while (stack.isNotEmpty()) {
-            val v = stack.removeFirst()
-            if (v.javaClass.methods.any {
-                    it.name == "evaluateJavascript" && it.parameterTypes.size == 2 &&
-                        it.parameterTypes[0] == String::class.java
-                }) {
-                out.add(v)
+    private class Budget(private val max: Int) {
+        private var window = 0L
+        private var used = 0
+
+        @Synchronized fun take(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            if (now - window >= 60_000L) {
+                window = now
+                used = 0
             }
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) {
-                    stack.add(v.getChildAt(i))
-                }
-            }
+            if (used >= max) return false
+            used++
+            return true
         }
     }
 }

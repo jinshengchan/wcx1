@@ -10,6 +10,10 @@ object WePacketManager {
     private const val MAX_PACKET_LOG_CHARS = 48_000
     private val listeners = CopyOnWriteArrayList<IWePacketInterceptor>()
 
+    // One opt-in, read-only diagnostic. It must run before the first modifying interceptor
+    // returns. The observer receives no URI and must never affect the normal response chain.
+    @Volatile internal var articleAdObserver: ((ByteArray) -> Unit)? = null
+
     private fun boundedPacketJson(data: WeProtoData): String {
         val json = data.toJsonObject().toString()
         return if (json.length <= MAX_PACKET_LOG_CHARS) json else
@@ -37,6 +41,9 @@ object WePacketManager {
     }
 
     internal fun handleResponseTamper(uri: String, cgiId: Int, respBytes: ByteArray): ByteArray? {
+        if (cgiId == 21909) articleAdObserver?.let { observe ->
+            runCatching { observe(respBytes) }
+        }
         if (Preferences.verboseLog) {
             val data = WeProtoData.fromBytes(respBytes)
             WeLogger.logChunkedD(

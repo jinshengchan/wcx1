@@ -18,7 +18,7 @@ import java.util.WeakHashMap
 
 /** Test branch v8: article-scoped CSS plus inline DOM filtering, no blocking scan thread.
  * Each WebView has an independent callback deadline; stale pages cannot delay a live article.
- * The existing qe rule and log-confirmed qg/qh templates are restricted to article pages.
+ * The existing qe rule and log-confirmed qg/qh/qj templates are restricted to article pages.
  * Explicit ad slots cover body/footer/comment ads; no parent/text-based blanket deletion.
  */
 @Feature(
@@ -46,7 +46,7 @@ object ArticleAdHider : SwitchFeature() {
     }
     var previous = window[key];
     // Replace an older v8 observer too: it may lack the latest template rules.
-    if (previous && previous.revision !== 'qh1') { previous.stop(); previous = null; }
+    if (previous && previous.revision !== 'qj1') { previous.stop(); previous = null; }
     if (!article()) {
         if (previous) previous.stop();
         return JSON.stringify({article:false});
@@ -77,7 +77,13 @@ object ArticleAdHider : SwitchFeature() {
             'iframe[src="http://wxa.wxs.qq.com/tmpl/qh/base_tmpl.html"],' +
             'iframe[src^="http://wxa.wxs.qq.com/tmpl/qh/base_tmpl.html?"],' +
             'iframe[src="//wxa.wxs.qq.com/tmpl/qh/base_tmpl.html"],' +
-            'iframe[src^="//wxa.wxs.qq.com/tmpl/qh/base_tmpl.html?"]{display:none!important;}';
+            'iframe[src^="//wxa.wxs.qq.com/tmpl/qh/base_tmpl.html?"],' +
+            'iframe[src="https://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html"],' +
+            'iframe[src^="https://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html?"],' +
+            'iframe[src="http://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html"],' +
+            'iframe[src^="http://wxa.wxs.qq.com/tmpl/qj/base_tmpl.html?"],' +
+            'iframe[src="//wxa.wxs.qq.com/tmpl/qj/base_tmpl.html"],' +
+            'iframe[src^="//wxa.wxs.qq.com/tmpl/qj/base_tmpl.html?"]{display:none!important;}';
         (document.head || document.documentElement).appendChild(sheet);
     }
     var slots = '#js_ad_area,#js_bottom_ad_area,#js_middle_ad_area,#js_top_ad_area,#js_sponsor_ad_area,#js_comment_ad_area,#js_cmt_ad_area';
@@ -119,12 +125,15 @@ object ArticleAdHider : SwitchFeature() {
                 var qe = /^\/tmpl\/qe\//.test(u.pathname);
                 var qg = u.pathname === '/tmpl/qg/base_tmpl.html';
                 var qh = u.pathname === '/tmpl/qh/base_tmpl.html';
-                if (u.hostname === 'wxa.wxs.qq.com' && (qe || qg || qh)) {
-                    hide(el, qh ? 'qh-ad' : qg ? 'qg-ad' : 'qe-test');
+                // qj is the ad-only template observed in phone article probes.
+                var qj = u.pathname === '/tmpl/qj/base_tmpl.html' &&
+                    (u.protocol === 'https:' || u.protocol === 'http:') && !u.port;
+                if (u.hostname === 'wxa.wxs.qq.com' && (qe || qg || qh || qj)) {
+                    hide(el, qj ? 'qj-ad' : qh ? 'qh-ad' : qg ? 'qg-ad' : 'qe-test');
                     // Device log: body ads are direct iframe children of MPCPC.
                     // Never collapse js_content or any arbitrary ancestor.
                     var body = el.parentElement;
-                    if ((qg || qh) && body && body.tagName === 'MPCPC') hide(body, 'body-ad');
+                    if ((qg || qh || qj) && body && body.tagName === 'MPCPC') hide(body, 'body-ad');
                     // Confirmed by 2026-10-25 device log: collapse only specific ad wrappers.
                     var bottom = el.closest('.mpda_bottom_container');
                     if (bottom) hide(bottom, 'bottom-ad');
@@ -142,7 +151,7 @@ object ArticleAdHider : SwitchFeature() {
     // that yields another rendering opportunity and makes the ad flash before being hidden.
     var observer = new MutationObserver(scan);
     var state = {
-        revision:'qh1',
+        revision:'qj1',
         scan:scan,
         report:function () {
             var result = JSON.stringify({article:true,hidden:total,reapplied:reapplied,css:!!(sheet && sheet.isConnected),changed:changed});
@@ -176,6 +185,18 @@ object ArticleAdHider : SwitchFeature() {
     private data class State(var request: Long = 0, var deadline: Long = 0, var failures: Int = 0,
                              var retryAt: Long = 0, var lastTotal: Int = -1, var lastReapplied: Int = -1, var cleaned: Boolean = false)
     private val captured = WeakHashMap<Any, State>()
+
+    /** Main-thread, short-lived snapshot of the existing weak constructor/navigation cache.
+     * A preloaded article can be outside the Activity's decor, even with getUrl() empty.
+     * The probe must independently check the current article origin, even for past hits. */
+    internal fun probeCandidates(): List<android.view.View> {
+        if (Looper.myLooper() != Looper.getMainLooper()) return emptyList()
+        return captured.entries.sortedWith(
+            compareByDescending<Map.Entry<Any, State>> { it.value.lastTotal >= 0 }
+                .thenByDescending { it.value.request }
+        ).asSequence().mapNotNull { it.key as? android.view.View }.take(32).toList()
+    }
+
     private var running = false
     private var lastDesired: Boolean? = null
     private var generation = 0
