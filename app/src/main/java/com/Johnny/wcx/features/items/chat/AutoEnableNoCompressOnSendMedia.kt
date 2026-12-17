@@ -83,17 +83,29 @@ object AutoEnableNoCompressOnSendMedia : SwitchFeature() {
             handled[activity] = true
             return
         }
-        val work = Runnable {
-            pending.remove(activity)
-            if (!isActive || activity.isFinishing || activity.isDestroyed ||
-                !isChatPreview(activity) || !activity.hasWindowFocus()
-            ) return@Runnable
-            val checkable = detectOriginal(activity.window?.decorView) ?: return@Runnable
-            // Touch the explicit original checkbox at most once per picker instance.
-            // Never touch the photo grid, preview button or send button.
-            handled[activity] = true
-            if (!checkable.isChecked && (checkable as View).performClick() && checkable.isChecked) {
-                WeLogger.i(TAG, "Original checkbox verified checked")
+        val work = object : Runnable {
+            private var remainingProbes = 20
+
+            override fun run() {
+                if (pending[activity] !== this) return
+                if (!isActive || activity.isFinishing || activity.isDestroyed || !isChatPreview(activity)) {
+                    pending.remove(activity)
+                    return
+                }
+                val checkable = if (activity.hasWindowFocus()) detectOriginal(activity.window?.decorView) else null
+                if (checkable == null) {
+                    // Selecting the first photo can enable Original without another Activity resume.
+                    if (--remainingProbes > 0) handler.postDelayed(this, 500)
+                    else pending.remove(activity)
+                    return
+                }
+                pending.remove(activity)
+                // Touch the explicit original checkbox at most once per picker instance.
+                // Never touch the photo grid, preview button or send button.
+                handled[activity] = true
+                if (!checkable.isChecked && (checkable as View).performClick() && checkable.isChecked) {
+                    WeLogger.i(TAG, "Original checkbox verified checked")
+                }
             }
         }
         pending[activity] = work
