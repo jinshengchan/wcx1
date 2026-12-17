@@ -471,10 +471,12 @@ private fun hookTasks(): List<HealthItem> {
     val out = mutableListOf<HealthItem>()
 
     val retryAll: Pair<String, () -> String> = "重排重试" to {
-        runCatching { DexInstallScheduler.ensureWarmupReady(); DexInstallScheduler.retryAllPending() }
-        "已触发重排重试，当前待装 " + runCatching { DexInstallScheduler.pendingCount() }.getOrDefault(0) + " 个"
+        DexInstallScheduler.ensureWarmupReady()
+        DexInstallScheduler.retryAllPending()
+        "已触发重排重试，当前待装 " + DexInstallScheduler.pendingCount() + " 个"
     }
-    out += if (snapshot == null) unreadable("Hook 安装任务", section) else HealthItem(
+    // A pending task appears below; do not count it again as an overview failure.
+    if (snapshot == null || pending == 0) out += if (snapshot == null) unreadable("Hook 安装任务", section) else HealthItem(
         "Hook 安装任务", section, "共 ${snapshot.size} 个，待装 $pending", pending == 0,
         "模块共有 ${snapshot.size} 个需要 DexKit 解析后安装的 Hook 任务，当前待装 $pending 个。\n待装/失败的任务会让对应功能暂时失效。",
         actionLabel = if (pending == 0) null else retryAll.first,

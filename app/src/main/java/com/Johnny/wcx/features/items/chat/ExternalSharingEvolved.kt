@@ -15,9 +15,10 @@ import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.withContext
 
 @Feature(
     name = "分享进化",
@@ -28,26 +29,47 @@ object ExternalSharingEvolved : ClickableFeature() {
 
     private const val TAG = "ExternalSharingEvolved"
 
+    private var refreshJob: Job? = null
+
+    @Synchronized
     override fun onEnable() {
-        CoroutineScope(Dispatchers.Main).launch {
-            delay(1.seconds) // wait for db to initialize
-            updateSharingShortcuts()
+        if (refreshJob?.isActive == true) return
+        refreshJob = CoroutineScope(Dispatchers.Main).launch {
+            // A cold start can finish before the contact database is attached.
+            repeat(21) { attempt ->
+                if (WeDatabaseApi.isReady) {
+                    updateSharingShortcuts()
+                    return@launch
+                }
+                if (attempt < 20) delay(250)
+            }
+            WeLogger.w(TAG, "Share shortcuts skipped: contact database not ready.")
         }
     }
 
+    @Synchronized
+    override fun onDisable() {
+        refreshJob?.cancel()
+        refreshJob = null
+    }
+
+    @Synchronized
     override fun onClick(context: ComponentActivity) {
+        refreshJob?.cancel()
         val ctx = HostInfo.application
         val sm = ctx.getSystemService<ShortcutManager>()
 
         sm.removeAllDynamicShortcuts()
     }
 
-    private fun updateSharingShortcuts() {
+    private suspend fun updateSharingShortcuts() {
         val ctx = HostInfo.application
         val sm = ctx.getSystemService<ShortcutManager>()
 
         // 获取消息互动量排名前 3 的好友
-        val topFriends = WeDatabaseApi.getFriendsOrderedByMessageCount(3)
+        val topFriends = withContext(Dispatchers.IO) {
+            WeDatabaseApi.getFriendsOrderedByMessageCount(3)
+        }
         if (topFriends.isEmpty()) {
             WeLogger.w(TAG, "No top friends found to generate shortcuts.")
             return
@@ -82,6 +104,7 @@ object ExternalSharingEvolved : ClickableFeature() {
                 .build()
         }
 
+        if (!isActive) return
         sm.dynamicShortcuts = shortcuts
         WeLogger.d(TAG, "Successfully published ${shortcuts.size} modern direct-share targets.")
     }

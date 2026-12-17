@@ -173,9 +173,12 @@ fun FloatingBottomBar(
     // Radius of the glass blur, in dp. Higher = frostier / less legible content behind the bar.
     blurRadius: Dp = 8.dp,
     colors: FloatingBottomBarColors = FloatingBottomBarDefaults.colors(),
+    glassTintAlpha: Float = 0.4f,
+    glassIndicatorTint: Color? = null,
+    darkTheme: Boolean? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val isInDark = isSystemInDarkTheme()
+    val isInDark = darkTheme ?: isSystemInDarkTheme()
     val pillShape = remember { CircleShape }
     // A zero radius means "no glass at all": drop the blur, the frost tint and the lens refraction
     // so the panel is fully transparent and WeChat's content shows through untouched.
@@ -184,7 +187,7 @@ fun FloatingBottomBar(
     // tint is removed entirely.
     val containerColor = when {
         isGlassTransparent -> Color.Transparent
-        isBlurEnabled -> colors.containerColor.copy(0.4f)
+        isBlurEnabled -> colors.containerColor.copy(alpha = glassTintAlpha.coerceIn(0f, 1f))
         else -> colors.containerColor
     }
 
@@ -469,7 +472,8 @@ fun FloatingBottomBar(
                             onDrawSurface = {
                                 val progress = dampedDragAnimation.pressProgress
                                 drawRect(
-                                    color = if (!isInDark) Color.Black.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.1f),
+                                    color = glassIndicatorTint
+                                        ?: if (!isInDark) Color.Black.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.1f),
                                     alpha = 1f - progress,
                                 )
                                 drawRect(Color.Black.copy(alpha = 0.03f * progress))

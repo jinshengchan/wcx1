@@ -258,6 +258,17 @@ object HideConversations : SwitchFeature(), IResolveDex,
             WeLogger.w(TAG, "no wcdb db instance available; cannot restore hidden rows")
             return 0
         }
+        // lastInsertDb may belong to an unrelated WCDB database. Never write to it
+        // unless this exact handle can read the conversation schema.
+        val conversationSchemaReady = runCatching {
+            db.rawQuery("SELECT username FROM rconversation LIMIT 0", null).use { cursor ->
+                cursor.moveToFirst() // force WCDB to prepare the query; zero rows is expected
+            }
+        }.isSuccess
+        if (!conversationSchemaReady) {
+            WeLogger.w(TAG, "restoreHiddenRows deferred: conversation database not ready")
+            return 0
+        }
         val insert = insertWithOnConflictMethod ?: run {
             WeLogger.w(TAG, "insertWithOnConflict not resolvable; cannot restore hidden rows")
             return 0

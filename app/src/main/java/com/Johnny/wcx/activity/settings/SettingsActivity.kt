@@ -439,6 +439,9 @@ private fun MainPagerScreen(
                     backdrop = backdrop,
                     tabsCount = TAB_ITEMS.size,
                     isBlurEnabled = glass,
+                    glassTintAlpha = if (Dashboard.dark) 0.86f else 0.94f,
+                    glassIndicatorTint = Dashboard.active.copy(alpha = 0.14f),
+                    darkTheme = Dashboard.dark,
                     colors = FloatingBottomBarDefaults.colors(
                         containerColor = Dashboard.card,
                         indicatorColor = Dashboard.active,

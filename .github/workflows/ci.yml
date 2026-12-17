@@ -8,6 +8,7 @@ on:
       - dev
       - test/article-ad-merged-card
       - codex/ai-friend-digest
+      - test/v351-stability-album
     tags:
       - 'v*'
     paths-ignore:
@@ -38,7 +39,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      STANDARD_ONLY: ${{ github.ref == 'refs/heads/codex/ai-friend-digest' }}
+      STANDARD_ONLY: ${{ github.ref == 'refs/heads/codex/ai-friend-digest' || github.ref == 'refs/heads/test/v351-stability-album' }}
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     if: |
@@ -51,6 +52,7 @@ jobs:
           github.ref == 'refs/heads/dev' ||
           github.ref == 'refs/heads/test/article-ad-merged-card' ||
           github.ref == 'refs/heads/codex/ai-friend-digest' ||
+          github.ref == 'refs/heads/test/v351-stability-album' ||
           github.event_name == 'pull_request'
         )
       )

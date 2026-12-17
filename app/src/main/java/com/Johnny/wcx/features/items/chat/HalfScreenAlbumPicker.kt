@@ -158,7 +158,13 @@ object HalfScreenAlbumPicker : ClickableFeature() {
         // startActivityForResult (request code 4372) — so simply never hooking it is all it
         // takes to keep the editor full-screen.
         SHEET_ACTIVITIES.forEach { className ->
-            val activityClass = className.toClass()
+            val activityClass = try {
+                className.toClass()
+            } catch (error: Exception) {
+                if (className == ALBUM_PREVIEW_UI) throw error
+                WeLogger.w(TAG, "Optional album page unavailable: $className", error)
+                return@forEach
+            }
 
             // AlbumPreviewUI and ImagePreviewUI each declare their own onCreate, so these hooks
             // stay scoped to those two rather than landing on the inherited MMActivity.onCreate
@@ -185,9 +191,12 @@ object HalfScreenAlbumPicker : ClickableFeature() {
             }
         }
 
-        hookOrientationRequests()
-        hookCloseTransitionCapture()
-        hookTrampolineRedirectAfterFirstFrame()
+        runCatching { hookOrientationRequests() }
+            .onFailure { WeLogger.w(TAG, "Album orientation helper unavailable", it) }
+        runCatching { hookCloseTransitionCapture() }
+            .onFailure { WeLogger.w(TAG, "Album close animation unavailable", it) }
+        runCatching { hookTrampolineRedirectAfterFirstFrame() }
+            .onFailure { WeLogger.w(TAG, "Album entry animation unavailable", it) }
     }
 
     /**

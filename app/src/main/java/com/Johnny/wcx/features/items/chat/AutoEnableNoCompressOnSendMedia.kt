@@ -1,22 +1,119 @@
 package com.Johnny.wcx.features.items.chat
 
 import android.app.Activity
-import dev.ujhhgtg.reflekt.utils.toClass
+import android.app.Application
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Checkable
+import android.widget.TextView
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
+import com.Johnny.wcx.utils.HostInfo
+import com.Johnny.wcx.utils.WeLogger
+import dev.ujhhgtg.reflekt.utils.toClass
+import java.util.WeakHashMap
 
-@Feature(name = "自动启用发送原图", categories = ["聊天"], description = "发送媒体时自动勾选发送原图选项")
+@Feature(name = "自动启用发送原图", categories = ["聊天"], description = "发送多媒体时自动勾选发送原图选项")
 object AutoEnableNoCompressOnSendMedia : SwitchFeature() {
+    private const val TAG = "AutoEnableNoCompress"
+    private val previewPages = setOf(
+        "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI",
+        "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI",
+    )
+    private val originalLabels = setOf("原图", "原圖", "original", "original image", "send original")
+    private val handler = Handler(Looper.getMainLooper())
+    private val pending = WeakHashMap<Activity, Runnable>()
+    private val handled = WeakHashMap<Activity, Boolean>()
+    private var callbacks: Application.ActivityLifecycleCallbacks? = null
+
+    private fun isChatPreview(activity: Activity): Boolean =
+        activity.javaClass.name in previewPages &&
+            activity.intent?.getIntExtra("query_source_type", -1) in setOf(3, 12)
 
     override fun onEnable() {
-        listOf(
-            "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI",
-            "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI"
-        ).forEach {
-            it.toClass().hookBeforeOnCreate {
-                val activity = thisObject as Activity
-                activity.intent.putExtra("send_raw_img", true)
+        previewPages.forEach { page ->
+            runCatching {
+                page.toClass().hookBeforeOnCreate {
+                    val activity = thisObject as? Activity ?: return@hookBeforeOnCreate
+                    val intent = activity.intent ?: return@hookBeforeOnCreate
+                    // Preserve the original route, but add the newer key only on known chat pages.
+                    intent.putExtra("send_raw_img", true)
+                    if (isChatPreview(activity)) intent.putExtra("key_send_raw_image", true)
+                }
+            }.onFailure { WeLogger.w(TAG, "Preview hook unavailable: $page", it) }
+        }
+        val listener = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (isChatPreview(activity)) schedule(activity)
+            }
+            override fun onActivityPaused(activity: Activity) { cancel(activity) }
+            override fun onActivityDestroyed(activity: Activity) {
+                cancel(activity)
+                handled.remove(activity)
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        }
+        HostInfo.application.registerActivityLifecycleCallbacks(listener)
+        callbacks = listener
+    }
+
+    override fun onDisable() {
+        callbacks?.let { HostInfo.application.unregisterActivityLifecycleCallbacks(it) }
+        callbacks = null
+        handler.post {
+            pending.values.forEach { handler.removeCallbacks(it) }
+            pending.clear()
+            handled.clear()
+        }
+    }
+
+    private fun cancel(activity: Activity) { pending.remove(activity)?.let { handler.removeCallbacks(it) } }
+
+    private fun schedule(activity: Activity) {
+        cancel(activity)
+        if (handled[activity] == true) return
+        val initial = detectOriginal(activity.window?.decorView)
+        if (initial?.isChecked == true) {
+            handled[activity] = true
+            return
+        }
+        val work = Runnable {
+            pending.remove(activity)
+            if (!isActive || activity.isFinishing || activity.isDestroyed ||
+                !isChatPreview(activity) || !activity.hasWindowFocus()
+            ) return@Runnable
+            val checkable = detectOriginal(activity.window?.decorView) ?: return@Runnable
+            // Touch the explicit original checkbox at most once per picker instance.
+            // Never touch the photo grid, preview button or send button.
+            handled[activity] = true
+            if (!checkable.isChecked && (checkable as View).performClick() && checkable.isChecked) {
+                WeLogger.i(TAG, "Original checkbox verified checked")
             }
         }
+        pending[activity] = work
+        handler.postDelayed(work, 300)
+    }
+
+    private fun detectOriginal(root: View?): Checkable? {
+        if (root == null) return null
+        val matches = ArrayList<Checkable>(2)
+        var nodes = 0
+        fun scan(view: View, depth: Int) {
+            if (matches.size > 1 || depth > 20 || nodes++ >= 2048 || !view.isShown) return
+            if (view is Checkable && view.isEnabled && view.isClickable) {
+                val text = (view as? TextView)?.text?.toString()?.trim()?.lowercase()
+                val description = view.contentDescription?.toString()?.trim()?.lowercase()
+                if (text in originalLabels || description in originalLabels) matches.add(view)
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) scan(view.getChildAt(i), depth + 1)
+        }
+        scan(root, 0)
+        return if (nodes >= 2048) null else matches.singleOrNull()
     }
 }
