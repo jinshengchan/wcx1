@@ -301,8 +301,9 @@ fun DexResolver(
                     donePhase?.failed?.takeIf { it.isNotEmpty() }?.let { failed ->
                         ErrorDetailsSection(
                             failedResults = failed,
+                            hostInfo = hostInfo,
                             onCopy = {
-                                copyToClipboard(context, buildErrorReport(failed))
+                                copyToClipboard(context, buildErrorReport(failed, hostInfo))
                                 showToast(context, "已复制")
                             }
                         )
@@ -332,9 +333,9 @@ fun DexResolver(
                         val failed = scanResults.values.filterIsInstance<ScanResult.Failed>()
                         if (failed.isEmpty()) {
                             showToast(context, "暂无失败明细，已复制适配摘要")
-                            copyToClipboard(context, buildErrorReport(emptyList()))
+                            copyToClipboard(context, buildErrorReport(emptyList(), hostInfo))
                         } else {
-                            copyToClipboard(context, buildErrorReport(failed))
+                            copyToClipboard(context, buildErrorReport(failed, hostInfo))
                             showToast(context, "已复制详细报告")
                         }
                     },
@@ -394,6 +395,7 @@ private fun hostVersionInfo(context: Context): Pair<String, Long> = try {
 @Composable
 private fun ErrorDetailsSection(
     failedResults: List<ScanResult.Failed>,
+    hostInfo: Pair<String, Long>,
     onCopy: () -> Unit
 ) {
     Surface(
@@ -408,6 +410,7 @@ private fun ErrorDetailsSection(
             val errorText = buildString {
                 failedResults.forEachIndexed { i, r ->
                     append("${i + 1}. ${r.displayName}\n")
+                    appendDexFailureHint(hostInfo, r.displayName, r.error)
                     append("   错误: ${r.error.message}\n\n")
                 }
             }
@@ -425,7 +428,7 @@ private fun ErrorDetailsSection(
     }
 }
 
-private fun buildErrorReport(failedResults: List<ScanResult.Failed>) = buildString {
+private fun buildErrorReport(failedResults: List<ScanResult.Failed>, hostInfo: Pair<String, Long>) = buildString {
     append("=== WCX Dex 扫描报告 ===\n\n")
     if (failedResults.isEmpty()) {
         append("无失败项。\n")
@@ -433,6 +436,7 @@ private fun buildErrorReport(failedResults: List<ScanResult.Failed>) = buildStri
     }
     failedResults.forEachIndexed { i, r ->
         append("${i + 1}. ${r.displayName}\n")
+        appendDexFailureHint(hostInfo, r.displayName, r.error)
         append("   错误信息: ${r.error.message}\n")
         append("   堆栈跟踪:\n")
         val sw = StringWriter()
@@ -442,3 +446,17 @@ private fun buildErrorReport(failedResults: List<ScanResult.Failed>) = buildStri
     }
 }
 
+// Only describe an observed failure. A match count is not an installation or login result.
+private fun StringBuilder.appendDexFailureHint(hostInfo: Pair<String, Long>, name: String, error: Throwable) {
+    val message = generateSequence(error) { it.cause }.take(6)
+        .mapNotNull { it.message }.firstOrNull { it.contains("Multiple methods found for key:") } ?: return
+    val count = Regex("""Multiple methods found for key:[^,\n]+, count:\s*(\d+)\b""").find(message)
+        ?.groupValues?.get(1)?.toIntOrNull()
+    if (hostInfo.first == "8.0.81" && hostInfo.second == 3240L &&
+        name.substringAfterLast('/') == "强制平板模式" && count == 4) {
+        append("   本机扫描：4 个候选，本轮未能唯一识别。\n")
+        append("   对照报告已确认原目标；这不代表本机功能已生效。无需退出账号。\n")
+    } else {
+        append("   本轮扫描遇到多个候选，未能唯一识别。\n")
+    }
+}

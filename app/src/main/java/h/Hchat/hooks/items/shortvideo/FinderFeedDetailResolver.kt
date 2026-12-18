@@ -124,9 +124,33 @@ internal class FinderFeedDetailResolver private constructor(
             "java.lang.String", "gd5.jq2", "gd5.rq2", "int", "kotlin.jvm.internal.j"
         )
 
-        private fun isModernRequest(constructor: Constructor<*>): Boolean =
-            HostInfo.versionName == "8.0.80" && HostInfo.versionCode == 3220L &&
-                constructor.parameterTypes.map { it.name } == modernRequestTypes
+        // Checked against the official 8.0.81/3240 DEX and ordinary Finder detail call sites.
+        // Only the named reference types changed; primitive positions and the -12352 mask agree.
+        private val modern3240RequestTypes = modernRequestTypes.map { name ->
+            when (name) {
+                "com.tencent.mm.plugin.finder.storage.yn0" -> "com.tencent.mm.plugin.finder.storage.zp0"
+                "gd5.z03" -> "ci5.t33"
+                "gd5.r92" -> "ci5.wb2"
+                "gd5.ho6" -> "ci5.yr6"
+                "gd5.bb4" -> "ci5.ke4"
+                "gd5.c33" -> "ci5.w53"
+                "gd5.jq2" -> "ci5.bt2"
+                "gd5.rq2" -> "ci5.mt2"
+                else -> name
+            }
+        }
+
+        private fun isHost3240(): Boolean =
+            HostInfo.versionName == "8.0.81" && HostInfo.versionCode == 3240L
+
+        private fun isModernRequest(constructor: Constructor<*>): Boolean {
+            val actual = constructor.parameterTypes.map { it.name }
+            return when {
+                isHost3240() -> constructor.declaringClass.name == "tk2.h4" && actual == modern3240RequestTypes
+                HostInfo.versionName == "8.0.80" && HostInfo.versionCode == 3220L -> actual == modernRequestTypes
+                else -> false
+            }
+        }
 
         private fun modernRequestArguments(feedId: Long, nonce: String, commentScene: Int): Array<Any?> {
             val args = modernRequestTypes.map<String, Any?> { type ->
@@ -144,11 +168,14 @@ internal class FinderFeedDetailResolver private constructor(
             return args
         }
 
-        private fun locateCgiSendMethod(owner: Class<*>): Method? =
-            KavaReflector.declaredMethods(owner).singleOrNull {
-                it.name == "k" && it.parameterCount == 0 && it.returnType.name == "f06.g" &&
+        private fun locateCgiSendMethod(owner: Class<*>): Method? {
+            val methodName = if (isHost3240()) "l" else "k"
+            val returnType = if (isHost3240()) "g56.g" else "f06.g"
+            return KavaReflector.declaredMethods(owner).singleOrNull {
+                it.name == methodName && it.parameterCount == 0 && it.returnType.name == returnType &&
                     !java.lang.reflect.Modifier.isStatic(it.modifiers)
             }?.apply { isAccessible = true }
+        }
 
         fun locate(context: FeatureContext): FinderFeedDetailResolver? {
             val hostContext = context.hostContext()
@@ -170,7 +197,10 @@ internal class FinderFeedDetailResolver private constructor(
                 DexMethodCache.clear(prefs, runtimeKey, CACHE_CONSTRUCTOR)
                 DexMethodCache.clear(prefs, runtimeKey, CACHE_CALLBACK)
                 constructor = locateRequestConstructor(context) ?: return null
-                callback = locateCallbackMethod(constructor.declaringClass) ?: return null
+                callback = locateCallbackMethod(constructor.declaringClass) ?: run {
+                    HLog.e("$TAG Callback signature not verified for WeChat ${HostInfo.versionName} (${HostInfo.versionCode})")
+                    return null
+                }
             }
             val resolvedConstructor = constructor ?: return null
             val resolvedCallback = callback ?: return null
@@ -189,21 +219,25 @@ internal class FinderFeedDetailResolver private constructor(
         }
 
         private fun locateRequestConstructor(context: FeatureContext): Constructor<*>? {
-            val candidates = runCatching {
+            val hits = try {
                 context.dexKitBridge().findMethod(
                     FindMethod().apply {
                         matcher(MethodMatcher().apply { usingEqStrings(CGI_URI) })
                     }
-                ).mapNotNull { data ->
-                    if (!data.isConstructor) return@mapNotNull null
-                    runCatching { data.getConstructorInstance(context.hostClassLoader()) }.getOrNull()
-                }.filter(::isRequestConstructor)
-                    .distinctBy { it.toGenericString() }
-            }.onFailure {
-                HLog.e("$TAG DexKit定位视频号详情请求失败: ${it.message}", it)
-            }.getOrDefault(emptyList())
+                )
+            } catch (error: Exception) {
+                HLog.e("$TAG DexKit scan failed for WeChat ${HostInfo.versionName} (${HostInfo.versionCode}): ${error.javaClass.simpleName}")
+                return null
+            }
+            val constructorHits = hits.filter { it.isConstructor }
+            val resolved = constructorHits.mapNotNull { data ->
+                runCatching { data.getConstructorInstance(context.hostClassLoader()) }.getOrNull()
+            }
+            val candidates = resolved.filter(::isRequestConstructor).distinctBy { it.toGenericString() }
             if (candidates.size != 1) {
-                HLog.e("$TAG 视频号详情请求候选数量异常: count=${candidates.size}")
+                HLog.e("$TAG Request signature not verified for WeChat ${HostInfo.versionName} (${HostInfo.versionCode}): " +
+                    "stringHits=${hits.size}, constructorHits=${constructorHits.size}, " +
+                    "resolvedConstructors=${resolved.size}, signatureMatches=${candidates.size}")
             }
             return candidates.singleOrNull()
         }
@@ -221,11 +255,12 @@ internal class FinderFeedDetailResolver private constructor(
 
         private fun isCallbackMethod(method: Method, owner: Class<*>): Boolean {
             val types = method.parameterTypes
-            if (HostInfo.versionName == "8.0.80" && HostInfo.versionCode == 3220L &&
-                KavaReflector.declaredConstructors(owner).any(::isModernRequest)) {
-                return method.declaringClass == owner && method.name == "A" &&
+            if (KavaReflector.declaredConstructors(owner).any(::isModernRequest)) {
+                val callbackName = if (isHost3240()) "F" else "A"
+                val sceneType = if (isHost3240()) "com.tencent.mm.modelbase.o1" else "com.tencent.mm.modelbase.n1"
+                return method.declaringClass == owner && method.name == callbackName &&
                     method.returnType == Void.TYPE && types.map { it.name } == listOf(
-                        "int", "int", "java.lang.String", "com.tencent.mm.protobuf.f", "com.tencent.mm.modelbase.n1"
+                        "int", "int", "java.lang.String", "com.tencent.mm.protobuf.f", sceneType
                     )
             }
             return method.declaringClass == owner &&
