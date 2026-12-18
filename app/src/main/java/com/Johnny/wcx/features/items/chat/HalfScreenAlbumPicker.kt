@@ -14,6 +14,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import androidx.core.view.doOnPreDraw
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Text
@@ -152,7 +153,38 @@ object HalfScreenAlbumPicker : ClickableFeature() {
     @Volatile
     private var slideOutTransition: Pair<Int, Int>? = null
 
+    // New immersive picker: the host already implements gestures, insets and full-screen
+    // transitions. Adjust its panel fraction rather than applying the legacy window treatment.
+    private val nativeSheet = NativeChatAlbumSheet({ heightPercent }) { view, percent ->
+        WeLogger.i(TAG, "chat picker: native half -> ${percent}%")
+        view.doOnPreDraw {
+            val panel = runCatching { view.javaClass.getMethod("getPanelView").invoke(view) as? View }
+                .getOrNull()
+            if (panel != null && view.height > 0) {
+                WeLogger.i(TAG, "chat picker: first draw panel=${panel.height}px viewport=${view.height}px")
+            }
+        }
+    }
+
+    private fun installNativeChatPanel(): Boolean = runCatching {
+        val layout = NativeChatAlbumSheet.LAYOUT.toClass()
+        val setter = layout.getDeclaredMethod("setPanelHeightFraction", Float::class.javaPrimitiveType!!)
+        check(View::class.java.isAssignableFrom(layout) && setter.returnType == Void.TYPE)
+        setter.hookBefore {
+            val view = thisObject as? View ?: return@hookBefore
+            if (view.javaClass !== layout) return@hookBefore
+            val raw = args[0] as? Float ?: return@hookBefore
+            val target = nativeSheet.forRender(view, raw)
+            if (target != raw && target.isFinite()) args[0] = target
+        }
+        true
+    }.getOrElse {
+        WeLogger.d(TAG, "Native chat panel not available on this build; keeping legacy path")
+        false
+    }
+
     override fun onEnable() {
+        val hasNativePanel = installNativeChatPanel()
         // The image editor behind the 编辑 button is a separate activity —
         // com.tencent.mm.plugin.recordvideo.activity.MMRecordUI, started with
         // startActivityForResult (request code 4372) — so simply never hooking it is all it
@@ -161,7 +193,7 @@ object HalfScreenAlbumPicker : ClickableFeature() {
             val activityClass = try {
                 className.toClass()
             } catch (error: Exception) {
-                if (className == ALBUM_PREVIEW_UI) throw error
+                if (className == ALBUM_PREVIEW_UI && !hasNativePanel) throw error
                 WeLogger.w(TAG, "Optional album page unavailable: $className", error)
                 return@forEach
             }
@@ -244,6 +276,7 @@ object HalfScreenAlbumPicker : ClickableFeature() {
     }
 
     override fun onDisable() {
+        nativeSheet.clear()
         // Normally cleared by the matching hookAfterOnCreate; this only matters if the feature is
         // switched off while a capture window happens to be open.
         removeTransitionCapture()
