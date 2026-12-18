@@ -33,7 +33,46 @@ object AutoEnableNoCompressOnSendMedia : SwitchFeature() {
         activity.javaClass.name in previewPages &&
             activity.intent?.getIntExtra("query_source_type", -1) in setOf(3, 12)
 
+    private val nativeOriginal = NativeChatOriginalDefault()
+
+    /**
+     * 8.0.80/81's chat-only feature provider reads this default once when it builds a picker
+     * session. The grid and photo preview then render that session's live state. In particular,
+     * the WeCheckBox has a separate label and no independent click handler, so forcing that view
+     * would not be equivalent. No click, selection, send, or permission API is invoked here.
+     */
+    private fun installNativeOriginalDefault() {
+        if (HostInfo.versionCode !in setOf(3220L, 3240L)) return
+        runCatching {
+            val scenario = "com.tencent.mm.plugin.picker.scene.chatting."
+            val provider = (scenario + "ChattingLocalMediaPickerFeatureProvider").toClass()
+            val arguments = (scenario + "ChattingLocalMediaPickerFeatureArguments").toClass()
+            val argumentsInterface = "com.tencent.mm.plugin.picker.api.LocalMediaPickerFeatureArguments".toClass()
+            check(argumentsInterface.isAssignableFrom(arguments))
+            val initial = arguments.getDeclaredMethod("getInitialSendOriginal")
+            check(initial.returnType == Boolean::class.javaPrimitiveType)
+            val create = provider.declaredMethods.single {
+                it.name == "createFeatures" && it.parameterCount == 2 &&
+                    it.parameterTypes[1] == argumentsInterface &&
+                    it.returnType == List::class.java
+            }
+
+            // Register cleanup first and enter last so a partial install cannot open a scope.
+            create.hookAfter { nativeOriginal.leave() }
+            initial.hookAfter {
+                if (isActive && result == false && nativeOriginal.appliesTo(thisObject)) {
+                    result = true
+                    WeLogger.i(TAG, "Native chat picker original quality default enabled")
+                }
+            }
+            create.hookBefore {
+                nativeOriginal.enter(args.getOrNull(1)?.takeIf { it.javaClass === arguments })
+            }
+        }.onFailure { WeLogger.w(TAG, "Native chat original quality default unavailable", it) }
+    }
+
     override fun onEnable() {
+        installNativeOriginalDefault()
         previewPages.forEach { page ->
             runCatching {
                 page.toClass().hookBeforeOnCreate {
