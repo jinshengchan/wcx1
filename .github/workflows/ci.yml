@@ -81,8 +81,11 @@ jobs:
         run: chmod +x gradlew
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@nightly
+        # Pin nightly: jni 0.22.4 fails to compile on nightly-2026-12-18
+        # (lifetime errors E0478/E0311/E0309); 2026-12-17 was last green.
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-17
           targets: aarch64-linux-android,x86_64-linux-android,armv7-linux-androideabi,i686-linux-android
 
       - name: Rust cache
