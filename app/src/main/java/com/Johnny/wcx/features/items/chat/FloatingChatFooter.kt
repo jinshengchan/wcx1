@@ -6,6 +6,7 @@ import android.graphics.Outline
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Slider
@@ -179,7 +180,7 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
         val signature = "size=${footer.width}x${footer.height} screenY=${location[1]} " +
             "visible=$hasVisibleRect:${visible.top}..${visible.bottom} windowBottom=${frame.bottom} " +
             "parentH=${(footer.parent as? View)?.height} margin=${lp?.leftMargin},${lp?.rightMargin},${lp?.bottomMargin} " +
-            "paddingBottom=${footer.paddingBottom} outlineBottom=${outlineHeight(footer)} children=[$children]"
+            "paddingBottom=${footer.paddingBottom} outlineBottom=${(footer.outlineProvider as? FloatingOutline)?.height()} children=[$children]"
         // Separate refresh from layout so the trace confirms whether the gap hook ran.
         val key = source.substringBefore(' ')
         if (signature == trace.signatures[key]) return
@@ -188,10 +189,55 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
         WeLogger.i(TAG, "layout-diag-v1 #${trace.count} $source $signature")
     }
 
-    private val floatingOutlineProvider = object : ViewOutlineProvider() {
+    // WeChat can slide the whole footer upward while retaining the negative keyboard
+    // margin. Its measured height and layout bounds need not change during that slide.
+    private class FloatingOutline(private val footer: ChatFooter) : ViewOutlineProvider(),
+        View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
+        private val visible = Rect()
+        private var lastHeight = 0
+        private var observing = false
+
+        init {
+            footer.addOnAttachStateChangeListener(this)
+            if (footer.isAttachedToWindow) onViewAttachedToWindow(footer)
+        }
+
+        override fun onViewAttachedToWindow(v: View) {
+            if (observing) return
+            observing = true
+            v.viewTreeObserver.addOnPreDrawListener(this)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            observing = false
+            v.viewTreeObserver.removeOnPreDrawListener(this)
+        }
+
+        override fun onPreDraw(): Boolean {
+            if (footer.outlineProvider !== this) {
+                onViewDetachedFromWindow(footer)
+                footer.removeOnAttachStateChangeListener(this)
+            } else if (footer.isShown && height() != lastHeight) {
+                footer.invalidateOutline()
+            }
+            return true
+        }
+
+        fun height(): Int {
+            val full = footer.height.coerceAtLeast(1)
+            val margin = baseBottomMargin(footer)
+            val row = full + margin
+            if (row !in 1 until full) return full
+            if (!footer.getLocalVisibleRect(visible)) return row
+            val gap = (footer.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin - margin
+            // The bottom gap also brings a strip of the hidden panel on screen.
+            return if (visible.bottom >= full) full else (visible.bottom - gap).coerceIn(row, full)
+        }
+
         override fun getOutline(view: View, outline: Outline) {
+            lastHeight = height()
             val r = view.resources.displayMetrics.density * cornerRadiusDp
-            outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), outlineHeight(view), r)
+            outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), lastHeight, r)
         }
     }
 
@@ -201,22 +247,12 @@ object FloatingChatFooter : ClickableFeature(), IResolveDex {
         return if (previous != null && current == previous.adjustedMargin) previous.baseMargin else current
     }
 
-    private fun outlineHeight(view: View): Int {
-        val fullHeight = view.height.coerceAtLeast(1)
-        val baseMargin = (view as? ChatFooter)?.let { baseBottomMargin(it) } ?: 0
-        // The hidden bottom panel remains measured: in the device trace 1228 - 1059
-        // leaves a 169px input row. Our added 33px gap must remain outside the outline.
-        // When the panel opens and the host margin becomes zero, retain its full height.
-        val visibleHeight = fullHeight + minOf(0, baseMargin)
-        return if (visibleHeight in 1..fullHeight) visibleHeight else fullHeight
-    }
-
     /** Sets the outline provider, corner clipping, and elevation — all drawing properties
      *  that don't require LayoutParams. Safe to call from the constructor hook. */
     private fun applyDrawingStyle(footer: ChatFooter) {
         val density = footer.resources.displayMetrics.density
-        if (footer.outlineProvider !== floatingOutlineProvider) {
-            footer.outlineProvider = floatingOutlineProvider
+        if (footer.outlineProvider !is FloatingOutline) {
+            footer.outlineProvider = FloatingOutline(footer)
         }
         footer.clipToOutline = true
         val elevationPx = elevationDp * density
