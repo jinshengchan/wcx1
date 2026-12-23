@@ -36,53 +36,25 @@ object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor {
             val data = WeProtoData.fromBytes(respBytes)
             val json = data.toJsonObject()
 
-            // 获取字段2
-            val field2 = json.optJSONObject("2") ?: return null
-            // 获取字段3中的广告JSON字符串
-            val adJsonStr = field2.optString("3") ?: return null
-
-            // 解析广告JSON
-            val adJson = runCatching { JSONObject(adJsonStr) }.getOrElse { return null }
-            // 清空广告字段
+            // WeProtoData 将重复字段表示为数组，保持每个字段原有的顺序和类型。
+            val groups = json.optJSONArray("2") ?: JSONArray().put(json.optJSONObject("2") ?: return null)
             var modified = false
-
-            // 清空广告数组
-            if (adJson.has("ad_slot_data")) {
-                adJson.put("ad_slot_data", JSONArray())
-                modified = true
+            for (i in 0 until groups.length()) {
+                val group = groups.optJSONObject(i) ?: continue
+                val entries = group.optJSONArray("3")
+                if (entries == null) {
+                    val cleaned = cleanAdJson(group.opt("3")) ?: continue
+                    group.put("3", cleaned)
+                    modified = true
+                } else {
+                    for (j in 0 until entries.length()) {
+                        val cleaned = cleanAdJson(entries.opt(j)) ?: continue
+                        entries.put(j, cleaned)
+                        modified = true
+                    }
+                }
             }
-
-            if (adJson.has("advertisement_info")) {
-                adJson.put("advertisement_info", JSONArray())
-                modified = true
-            }
-
-            // 广告数量设置为0
-            if (adJson.has("advertisement_num")) {
-                adJson.put("advertisement_num", 0)
-                modified = true
-            }
-
-            // 清空广告曝光相关
-            if (adJson.has("no_ad_indicator_info")) {
-                adJson.put("no_ad_indicator_info", JSONArray())
-                modified = true
-            }
-
-            // 清空广告响应
-            if (adJson.has("check_ad_resp")) {
-                adJson.put("check_ad_resp", JSONObject().apply {
-                    put("aid", "0")
-                    put("del_aid", JSONArray())
-                    put("offline_aid", JSONArray())
-                    put("online_aid", JSONArray())
-                })
-                modified = true
-            }
-
             if (modified) {
-                // 放回修改后的广告JSON
-                field2.put("3", adJson.toString())
                 data.applyViewJson(json, true)
                 WeLogger.d(TAG, "cleared article ads")
                 return data.toPacketBytes()
@@ -94,5 +66,45 @@ object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor {
 
         return null
     }
-}
 
+    private fun cleanAdJson(value: Any?): String? {
+        if (value !is String || !value.trimStart().startsWith("{")) return null
+        val adJson = runCatching { JSONObject(value) }.getOrNull() ?: return null
+        var modified = false
+        // 清空广告数组
+        if (adJson.has("ad_slot_data")) {
+            adJson.put("ad_slot_data", JSONArray())
+            modified = true
+        }
+
+        if (adJson.has("advertisement_info")) {
+            adJson.put("advertisement_info", JSONArray())
+            modified = true
+        }
+
+        // 广告数量设置为0
+        if (adJson.has("advertisement_num")) {
+            adJson.put("advertisement_num", 0)
+            modified = true
+        }
+
+        // 清空广告曝光相关
+        if (adJson.has("no_ad_indicator_info")) {
+            adJson.put("no_ad_indicator_info", JSONArray())
+            modified = true
+        }
+
+        // 清空广告响应
+        if (adJson.has("check_ad_resp")) {
+            adJson.put("check_ad_resp", JSONObject().apply {
+                put("aid", "0")
+                put("del_aid", JSONArray())
+                put("offline_aid", JSONArray())
+                put("online_aid", JSONArray())
+            })
+            modified = true
+        }
+
+        return if (modified) adJson.toString() else null
+    }
+}
