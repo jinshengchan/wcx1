@@ -10,6 +10,7 @@ internal enum class CrashClue(val title: String, val advice: String) {
     OTHER_MODULE("含其他模块的调用线索", "可暂时关闭其他模块对比。仅凭调用栈不能确认责任。"),
     MIXED_MODULES("含多个模块的调用线索", "建议一次只开启一个模块复测。仅凭调用栈不能确认责任。"),
     RESOURCE_LOAD("资源加载失败", "检查微信版本和主题资源，恢复默认主题后复测。"),
+    HOST_MEMORY_GUARD("微信进程守护触发", "请对照上次退出原因和内存占用，调用栈无法单独确定资源消耗来源。"),
     HOST_ASSERT("微信调用栈出现状态或参数异常", "记录触发操作，在未启用模块的环境中对比。"),
     HOST_STACK("含微信宿主调用", "记录微信版本和触发操作，调用栈不代表根因。"),
     UNKNOWN("线索不足", "请对照完整日志中的异常堆栈。");
@@ -27,6 +28,7 @@ internal enum class CrashClue(val title: String, val advice: String) {
             var host = false
             var resource = false
             var assertion = false
+            var memoryGuard = false
             // Cap the cause chain, including custom or cyclic Throwable implementations.
             for (cause in generateSequence(throwable) { it.cause }.take(16)) {
                 when (cause.javaClass.name) {
@@ -35,7 +37,12 @@ internal enum class CrashClue(val title: String, val advice: String) {
                     "java.lang.IllegalStateException", "java.lang.IllegalArgumentException",
                     "java.lang.UnsupportedOperationException" -> assertion = true
                 }
+                val message = cause.message.orEmpty()
+                if (message.contains("ProcessEfl found exception", true) ||
+                    message.contains("ProcessElf found exception", true)) memoryGuard = true
                 for (frame in cause.stackTrace) {
+                    if (frame.className.startsWith("com.tencent.mm.") &&
+                        frame.className.endsWith(".AbstractProcessChecker")) memoryGuard = true
                     val name = frame.className
                     when {
                         own.any(name::startsWith) -> ours = true
@@ -51,6 +58,7 @@ internal enum class CrashClue(val title: String, val advice: String) {
                 ours -> MODULE_STACK
                 other -> OTHER_MODULE
                 resource -> RESOURCE_LOAD
+                memoryGuard -> HOST_MEMORY_GUARD
                 host && assertion -> HOST_ASSERT
                 host -> HOST_STACK
                 else -> UNKNOWN

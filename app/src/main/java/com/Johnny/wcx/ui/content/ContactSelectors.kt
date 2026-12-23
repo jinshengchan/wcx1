@@ -510,7 +510,7 @@ fun BaseContactSelector(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
                         modifier = Modifier.weight(1f).height(52.dp),
-                        placeholder = { Text("搜索昵称或微信号") },
+                        placeholder = { Text("搜索昵称、备注或微信号") },
                         leadingIcon = {
                             Icon(
                                 MaterialSymbols.Outlined.Search,
@@ -863,7 +863,9 @@ fun BaseContactSelector(
 
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = contact.displayName,
+                                                text = if (contact is WeGroup && contact.remarkName.isNotBlank()) {
+                                                    "${contact.remarkName} (${contact.nickname})"
+                                                } else contact.displayName,
                                                 style = MaterialTheme.typography.bodyLarge
                                             )
                                             Text(
@@ -1096,9 +1098,7 @@ private fun filterSortedContacts(sorted: List<IWeContact>, query: String): List<
         contact.displayName.contains(query, ignoreCase = true) ||
             contact.nickname.contains(query, ignoreCase = true) ||
             contact.wxId.contains(query, ignoreCase = true) ||
-            (contact is WeContact && (
-                contact.remarkName.contains(query, ignoreCase = true) ||
-                    contact.customWxId.contains(query, ignoreCase = true)
-                ))
+            contact.remarkName.contains(query, ignoreCase = true) ||
+            (contact is WeContact && contact.customWxId.contains(query, ignoreCase = true))
     }
 }

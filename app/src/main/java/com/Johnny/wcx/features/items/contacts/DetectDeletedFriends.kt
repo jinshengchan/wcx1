@@ -47,6 +47,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 
 @Feature(name = "检测单向删除好友", categories = ["联系人与群组"], description = "批量扫描全部好友, 检测是否被对方单向删除")
@@ -92,21 +93,26 @@ object DetectDeletedFriends : ClickableFeature() {
     }
 
     override fun onClick(context: ComponentActivity) {
-        val friends = WeDatabaseApi.getFriends().filter { c ->
-            c.type != 2051 && c.type != 2049 && c.wxId != WeApi.selfWxId
-        }
-
         showComposeDialog(context) {
             var phase by remember { mutableStateOf<DialogPhase>(DialogPhase.Idle) }
             var availableLabels by remember { mutableStateOf<List<WeContactLabelApi.ContactLabel>?>(null) }
+            // 好友列表查询放到 IO 线程：好友多时同步查库会卡住微信主线程。
+            var friends by remember { mutableStateOf<List<WeContact>?>(null) }
+            LaunchedEffect(Unit) {
+                friends = withContext(Dispatchers.IO) {
+                    val self = WeApi.selfWxId
+                    WeDatabaseApi.getFriends().filter { it.type != 2051 && it.type != 2049 && it.wxId != self }
+                }
+            }
 
             LaunchedEffect(phase) {
                 if (phase is DialogPhase.Scanning) {
+                    val friendList = friends ?: return@LaunchedEffect
                     dialog.setCancelable(false)
                     CoroutineScope(Dispatchers.IO).launch {
                         val scanningPhase = phase as DialogPhase.Scanning
                         val abnormalFriends = scanningPhase.abnormalFriends
-                        for (friend in friends) {
+                        for (friend in friendList) {
                             // detect whether user quitted halfway
                             if (phase !is DialogPhase.Scanning) {
                                 break
@@ -423,10 +429,19 @@ object DetectDeletedFriends : ClickableFeature() {
                 confirmButton = when (phase) {
                     is DialogPhase.Idle -> {
                         {
-                            Button(onClick = {
-                                phase = DialogPhase.Scanning(mutableIntStateOf(0), friends.size)
-                            })
-                            { Text("确定") }
+                            val loadedFriends = friends
+                            Button(
+                                enabled = !loadedFriends.isNullOrEmpty(),
+                                onClick = {
+                                    loadedFriends?.let {
+                                        phase = DialogPhase.Scanning(mutableIntStateOf(0), it.size)
+                                    }
+                                }
+                            ) { Text(when {
+                                loadedFriends == null -> "正在读取好友…"
+                                loadedFriends.isEmpty() -> "未读取到好友"
+                                else -> "确定"
+                            }) }
                         }
                     }
 

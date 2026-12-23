@@ -2452,13 +2452,9 @@ object FloatingChatHeader : ClickableFeature(), IResolveDex {
         val base = chatListBasePaddings.getOrPut(recycler) { recycler.paddingTop }
         val density = layout.resources.displayMetrics.density
         val overlayBottom = overlayCardBottoms[layout]
-        val extra = when {
-            // 内容宿主里的覆盖卡: 微信只补它自身高度, 我们补它相对列表顶部的下移量
-            overlayBottom != null -> (overlayBottom - recycler.offsetTopIn(layout)).coerceAtLeast(0)
-            // 流内挂件已把列表整体推到卡片下方
-            hasVisibleHeaderExtras(layout, header) -> 0
-            else -> statusBarOffset(layout) + header.height + (topGapDp * density).toInt()
-        }
+        // 只补列表和悬浮卡实际重叠的部分，避免把状态栏占位误判成已推开列表的挂件。
+        val cardBottom = overlayBottom ?: (statusBarOffset(layout) + header.height + (topGapDp * density).toInt())
+        val extra = (cardBottom - recycler.offsetTopIn(layout)).coerceAtLeast(0)
         val target = base + extra
         if (recycler.paddingTop == target) return
         recycler.setPadding(recycler.paddingLeft, target, recycler.paddingRight, recycler.paddingBottom)
@@ -2473,19 +2469,6 @@ object FloatingChatHeader : ClickableFeature(), IResolveDex {
         val target = base + extra
         if (recycler.paddingTop == target) return
         recycler.setPadding(recycler.paddingLeft, target, recycler.paddingRight, recycler.paddingBottom)
-    }
-
-    private fun hasVisibleHeaderExtras(layout: View, header: View): Boolean {
-        val host = contentHost(layout) ?: return false
-        val group = layout as? ViewGroup ?: return false
-        for (i in 0 until group.childCount) {
-            val child = group.getChildAt(i)
-            if (child === host || child === header) continue
-            if (child.isGone) continue
-            if (child.javaClass.name == "android.view.ViewStub") continue
-            return true
-        }
-        return false
     }
 
     /**
