@@ -448,15 +448,11 @@ private fun buildErrorReport(failedResults: List<ScanResult.Failed>, hostInfo: P
 
 // Only describe an observed failure. A match count is not an installation or login result.
 private fun StringBuilder.appendDexFailureHint(hostInfo: Pair<String, Long>, name: String, error: Throwable) {
-    val message = generateSequence(error) { it.cause }.take(6)
-        .mapNotNull { it.message }.firstOrNull { it.contains("Multiple methods found for key:") } ?: return
-    val count = Regex("""Multiple methods found for key:[^,\n]+, count:\s*(\d+)\b""").find(message)
-        ?.groupValues?.get(1)?.toIntOrNull()
-    if (hostInfo.first == "8.0.81" && hostInfo.second == 3240L &&
-        name.substringAfterLast('/') == "强制平板模式" && count == 4) {
-        append("   本机扫描：4 个候选，本轮未能唯一识别。\n")
-        append("   对照报告已确认原目标；这不代表本机功能已生效。无需退出账号。\n")
-    } else {
+    val messages = generateSequence(error) { it.cause }.take(6).mapNotNull { it.message }
+    val multiple = messages.any { it.contains("Multiple methods found for key:") }
+    if (name.substringAfterLast('/') == "强制平板模式" && (multiple || messages.any { it.contains("未唯一匹配") })) {
+        append("   微信 ${hostInfo.first}（${hostInfo.second}）未能确认唯一目标，未应用平板模式。无需退出账号。\n")
+    } else if (multiple) {
         append("   本轮扫描遇到多个候选，未能唯一识别。\n")
     }
 }
