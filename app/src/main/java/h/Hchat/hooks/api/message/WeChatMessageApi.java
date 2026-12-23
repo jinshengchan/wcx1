@@ -899,7 +899,7 @@ public final class WeChatMessageApi {
 
             String msgSource = extractMsgSource(xml);
             Object[] args = buildSendAppMsgArgs(sendMethod, appMessage, talker, xml, msgSource);
-            if (args.length == 12 && args[9] == null) {
+            if (args.length >= 12 && args[9] == null) {
                 log("发送XML失败: MsgIdTalker参数创建失败");
                 return false;
             }
@@ -969,11 +969,13 @@ public final class WeChatMessageApi {
 
         if (params.length == 10) {
             args[9] = 0L;
-        } else if (params.length == 12 || params.length == 13) {
+        } else if (params.length == 12 || params.length == 13 || params.length == 14) {
             args[9] = newMsgIdTalker(params[9], talker);
             args[10] = false;
             args[11] = "";
             if (params.length == 13) args[12] = "";
+            // 8.0.81 (3240) 的 12 参包装方法转调 14 参实现时追加 null 和空串。
+            if (params.length == 14) args[13] = "";
         }
         return args;
     }

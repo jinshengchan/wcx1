@@ -41,7 +41,7 @@ public class DexFinder {
     private static final String CACHE_COMPLETE = "cache.complete";
     private static final String CACHE_KEY = "cache.key";
     private static final String CACHE_SNAPSHOT_VERSION_KEY = "cache.snapshot.version";
-    private static final String CACHE_SNAPSHOT_VERSION = "2";
+    private static final String CACHE_SNAPSHOT_VERSION = "3";
     private static final String LOCATOR_WISH_COMPLETE = "locator.wish.complete";
     private static final String LOCATOR_PACKET_COMPLETE = "locator.packet.complete";
     private static final String LOCATOR_ECS_COMPLETE = "locator.ecs.complete";
@@ -4189,7 +4189,7 @@ public class DexFinder {
         if (!"android.util.Pair".equals(method.getReturnType().getName())) return false;
         if (!KavaReflector.isStatic(method)) return false;
         Class<?>[] params = method.getParameterTypes();
-        if (params.length != 10 && params.length != 12 && params.length != 13) return false;
+        if (params.length != 10 && params.length != 12 && params.length != 13 && params.length != 14) return false;
         if (params[0].isPrimitive()) return false;
         return params[1] == String.class
                 && params[2] == String.class
@@ -4200,17 +4200,13 @@ public class DexFinder {
                 && params[7] == String.class
                 && params[8] == String.class
                 && ((params.length == 10 && (params[9] == long.class || params[9] == Long.class))
-                || (params.length == 12
-                && !params[9].isPrimitive()
-                && (params[10] == boolean.class || params[10] == Boolean.class)
-                && params[11] == String.class)
-                // 微信 8.0.79+: 在 12 参基础上末尾再加一个 String 参数（
-                // com.tencent.mm.pluginsdk.model.app.k0.M）。
-                || (params.length == 13
+                // 8.0.79 和 8.0.81 各追加一个 String。
+                || (params.length >= 12
                 && !params[9].isPrimitive()
                 && (params[10] == boolean.class || params[10] == Boolean.class)
                 && params[11] == String.class
-                && params[12] == String.class));
+                && (params.length < 13 || params[12] == String.class)
+                && (params.length < 14 || params[13] == String.class)));
     }
 
     private boolean isAppMsgParseMethod(Method method, Class<?> appMsgClass) {

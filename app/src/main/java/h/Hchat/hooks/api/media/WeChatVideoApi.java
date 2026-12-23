@@ -108,12 +108,12 @@ public final class WeChatVideoApi {
         if (hostContext == null || dexFinder == null) return false;
         // 老版本微信：CopyVideoTask（AsyncTask）可用。
         if (dexFinder.sendVideoTaskClass != null) return true;
-        // 8.0.79 起：CopyVideoTask 被重构为协程，改走 SendMsgMgr.sendVideo 的 15 参实现。
+        // 8.0.79 起：CopyVideoTask 被重构为协程，改走 SendMsgMgr.sendVideo 的 15/16 参实现。
         return hasServiceSendMethod();
     }
 
     /**
-     * 校验 sendVideoMethod 是否就是 8.0.79 的 SendMsgMgr 15 参实现。
+     * 校验 sendVideoMethod 是否就是 8.0.79 的 SendMsgMgr 15/16 参实现。
      * 参数顺序（反编译确认）：Context, toUser, videoPath, thumbPath, int, int(duration),
      * 回调对象, boolean, boolean, String, String, MsgIdTalker, 回调对象, String, 接口。
      * 严格校验签名，避免把别的同名特征方法当成发送入口。
@@ -124,7 +124,7 @@ public final class WeChatVideoApi {
         Class<?>[] params = method.getParameterTypes();
         return method.getReturnType() == void.class
                 && !Modifier.isStatic(method.getModifiers())
-                && params.length == 15
+                && (params.length == 15 || (params.length == 16 && params[15] == String.class))
                 && params[0] == Context.class
                 && params[1] == String.class && params[2] == String.class && params[3] == String.class
                 && params[4] == int.class && params[5] == int.class
@@ -198,7 +198,7 @@ public final class WeChatVideoApi {
             return false;
         }
         Class<?>[] types = method.getParameterTypes();
-        if (types.length != 15) {
+        if (types.length != 15 && types.length != 16) {
             log("视频发送服务调用跳过: 参数个数不符 " + types.length);
             return false;
         }
@@ -218,6 +218,7 @@ public final class WeChatVideoApi {
         args[12] = null;
         args[13] = "";
         args[14] = null;
+        if (types.length == 16) args[15] = "";
         try {
             KavaReflector.invokeOrThrow(method, service, args);
             log("视频已提交发送: talker=" + talker + " duration=" + args[5]);
@@ -502,7 +503,7 @@ public final class WeChatVideoApi {
                 log("发送视频失败: 缩略图不可用");
                 return false;
             }
-            // 8.0.79 起：CopyVideoTask 已被重构掉，改走 SendMsgMgr 的 15 参实现。
+            // 8.0.79 起：CopyVideoTask 已被重构掉，改走 SendMsgMgr 的 15/16 参实现。
             if (dexFinder.sendVideoTaskClass == null && hasServiceSendMethod()) {
                 return sendUsingService(talker, videoPath, realThumbPath);
             }
