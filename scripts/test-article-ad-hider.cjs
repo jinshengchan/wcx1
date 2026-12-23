@@ -11,6 +11,7 @@ function fixture(host = 'mp.weixin.qq.com', path = '/s') {
   function node(tag, id = '', src = '', display = '') {
     const style = new Map(display ? [['display', [display, '']]] : []);
     const el = {tagName:tag, id, isConnected:true, src, className:'', parentElement:null,
+      matches(selector) {return selector.split(',').some(s=>s==='#'+this.id || s===this.tagName.toLowerCase() || this.closest(s)===this);},
       closest(selector) {
         let current=this;
         const m=selector.match(/^(\w+)?\.([\w-]+)$/);
@@ -29,7 +30,7 @@ function fixture(host = 'mp.weixin.qq.com', path = '/s') {
   const location = {hostname:host, pathname:path, search:'?x=1', href:`https://${host}${path}?x=1`};
   const head = {appendChild(el){el.parentNode=this;el.isConnected=true;},removeChild(el){el.parentNode=null;el.isConnected=false;}};
   const document = {head, documentElement:{}, createElement(tag){const el=node(tag.toUpperCase());el.isConnected=false;return el;}, querySelectorAll(selector) {
-    return nodes.filter(n=>n.isConnected && (selector === 'iframe[src]' ? n.tagName==='IFRAME' && !!n.src : selector.split(',').includes('#'+n.id)));
+    return nodes.filter(n=>n.isConnected && (selector === 'iframe[src]' ? n.tagName==='IFRAME' && !!n.src : n.matches(selector)));
   }};
   const context = vm.createContext({window, location, document, URL, Map, JSON,
     MutationObserver:class {constructor(cb){this.cb=cb;observer=this;} observe(){this.active=true;} disconnect(){this.active=false;}},
@@ -138,3 +139,24 @@ normalHidden.stop();assert.ok(normalHidden.hidden(ownHidden));
 const reused=fixture();const reusedAd=reused.node('DIV','js_bottom_ad_area','','block');
 for(let i=0;i<20;i++){reused.run();reused.pagehide();assert.equal(reused.styleCount(),0);assert.ok(!reused.hidden(reusedAd));}
 console.log('PASS: short article paths, untouched site styles, 20 reuse cycles.');
+
+// Template names can change without a WeChat upgrade. Only explicit ad wrappers qualify.
+const rotated=fixture();
+const content=rotated.node('DIV','js_content');
+const cpc=rotated.node('MPCPC','','','inline-block');cpc.parentElement=content;
+const unknown=rotated.node('IFRAME','','https://wxa.wxs.qq.com/tmpl/next/base_tmpl.html');
+const ordinaryRow=rotated.node('LI');ordinaryRow.className='js_comment_item';
+const paidRow=rotated.node('LI');paidRow.className='js_comment_item cidad_comment_constant_key';
+const footerAd=rotated.node('DIV');footerAd.className='mpda_bottom_container';
+footerAd.style.setProperty('display','flex','important');
+rotated.run();
+for(const el of [cpc,paidRow,footerAd])assert.ok(rotated.hidden(el),'explicit ad container survives template rotation');
+const delayed=rotated.node('DIV');delayed.className='comment-ad-container';rotated.mutate();
+assert.ok(rotated.hidden(delayed));
+for(const el of [content,ordinaryRow,unknown])assert.ok(!rotated.hidden(el));
+paidRow.className='js_comment_item';rotated.mutate();assert.ok(!rotated.hidden(paidRow),'recycled comment row must be restored');
+rotated.stop();
+assert.equal(cpc.style.getPropertyValue('display'),'inline-block');
+assert.equal(footerAd.style.getPropertyValue('display'),'flex');
+assert.equal(footerAd.style.getPropertyPriority('display'),'important');
+console.log('PASS: template-independent ad slots, late comments, normal embeds and original display priority.');

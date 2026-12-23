@@ -46,7 +46,7 @@ object ArticleAdHider : SwitchFeature() {
     }
     var previous = window[key];
     // Replace an older v8 observer too: it may lack the latest template rules.
-    if (previous && previous.revision !== 'qh1') { previous.stop(); previous = null; }
+    if (previous && previous.revision !== 'slots2') { previous.stop(); previous = null; }
     if (!article()) {
         if (previous) previous.stop();
         return JSON.stringify({article:false});
@@ -56,13 +56,13 @@ object ArticleAdHider : SwitchFeature() {
     var changed = [], hidden = new Map();
     var styleId = '__wcx_article_ads_v8_style';
     var sheet = null;
+    var slots = '#js_ad_area,#js_bottom_ad_area,#js_middle_ad_area,#js_top_ad_area,#js_sponsor_ad_area,#js_comment_ad_area,#js_cmt_ad_area,' +
+        'mpcpc,.mpda_bottom_container,.comment-ad-container,li.cidad_comment_constant_key';
     function ensureStyle() {
         if (sheet && sheet.isConnected) return;
         sheet = document.createElement('style');
         sheet.id = styleId;
-        sheet.textContent = '#js_ad_area,#js_bottom_ad_area,#js_middle_ad_area,#js_top_ad_area,' +
-            '#js_sponsor_ad_area,#js_comment_ad_area,#js_cmt_ad_area,' +
-            '.mpda_bottom_container,.comment-ad-container,li.cidad_comment_constant_key,' +
+        sheet.textContent = slots + ',' +
             'iframe[src^="https://wxa.wxs.qq.com/tmpl/qe/"],' +
             'iframe[src^="http://wxa.wxs.qq.com/tmpl/qe/"],' +
             'iframe[src^="//wxa.wxs.qq.com/tmpl/qe/"],' +
@@ -80,7 +80,6 @@ object ArticleAdHider : SwitchFeature() {
             'iframe[src^="//wxa.wxs.qq.com/tmpl/qh/base_tmpl.html?"]{display:none!important;}';
         (document.head || document.documentElement).appendChild(sheet);
     }
-    var slots = '#js_ad_area,#js_bottom_ad_area,#js_middle_ad_area,#js_top_ad_area,#js_sponsor_ad_area,#js_comment_ad_area,#js_cmt_ad_area';
     function hide(el, rule) {
         if (hidden.has(el)) {
             if (el.style.getPropertyValue('display') !== 'none' || el.style.getPropertyPriority('display') !== 'important') {
@@ -90,7 +89,7 @@ object ArticleAdHider : SwitchFeature() {
             return;
         }
         // Store only our exact element/style changes; never collapse arbitrary ancestors.
-        hidden.set(el, {value:el.style.getPropertyValue('display'), priority:el.style.getPropertyPriority('display')});
+        hidden.set(el, {slot:rule === 'slot', value:el.style.getPropertyValue('display'), priority:el.style.getPropertyPriority('display')});
         el.style.setProperty('display', 'none', 'important');
         total++;
         if (changed.length < 8) changed.push(rule + ':' + el.tagName + '#' + (el.id || '').slice(0,60) + '.' + String(el.className || '').slice(0,80));
@@ -107,7 +106,7 @@ object ArticleAdHider : SwitchFeature() {
         ensureStyle();
         // Do not retain detached nodes when WeChat replaces its preloaded article DOM.
         hidden.forEach(function (old, el) {
-            if (!el.isConnected) {
+            if (!el.isConnected || (old.slot && !el.matches(slots))) {
                 restore(old, el);
                 hidden.delete(el);
             }
@@ -121,19 +120,6 @@ object ArticleAdHider : SwitchFeature() {
                 var qh = u.pathname === '/tmpl/qh/base_tmpl.html';
                 if (u.hostname === 'wxa.wxs.qq.com' && (qe || qg || qh)) {
                     hide(el, qh ? 'qh-ad' : qg ? 'qg-ad' : 'qe-test');
-                    // Device log: body ads are direct iframe children of MPCPC.
-                    // Never collapse js_content or any arbitrary ancestor.
-                    var body = el.parentElement;
-                    if ((qg || qh) && body && body.tagName === 'MPCPC') hide(body, 'body-ad');
-                    // Confirmed by 2026-10-25 device log: collapse only specific ad wrappers.
-                    var bottom = el.closest('.mpda_bottom_container');
-                    if (bottom) hide(bottom, 'bottom-ad');
-                    var comment = el.closest('.comment-ad-container');
-                    if (comment) {
-                        hide(comment, 'comment-ad');
-                        var row = comment.closest('li.cidad_comment_constant_key');
-                        if (row) hide(row, 'comment-ad-row');
-                    }
                 }
             } catch (_) {}
         });
@@ -142,7 +128,7 @@ object ArticleAdHider : SwitchFeature() {
     // that yields another rendering opportunity and makes the ad flash before being hidden.
     var observer = new MutationObserver(scan);
     var state = {
-        revision:'qh1',
+        revision:'slots2',
         scan:scan,
         report:function () {
             var result = JSON.stringify({article:true,hidden:total,reapplied:reapplied,css:!!(sheet && sheet.isConnected),changed:changed});
