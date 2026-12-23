@@ -1,16 +1,19 @@
 package com.Johnny.wcx.features.items.system
 
+import com.Johnny.wcx.dexkit.abc.IResolveDex
+import com.Johnny.wcx.dexkit.dsl.dexMethod
 import com.Johnny.wcx.features.api.net.WePacketManager
 import com.Johnny.wcx.features.api.net.WeProtoData
 import com.Johnny.wcx.features.api.net.abc.IWePacketInterceptor
 import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.core.SwitchFeature
+import com.Johnny.wcx.utils.TargetProcesses
 import com.Johnny.wcx.utils.WeLogger
 import org.json.JSONArray
 import org.json.JSONObject
 
 @Feature(name = "去除文章广告", categories = ["公众号"], description = "数据层：过滤文章接口中的广告数据；关闭后新请求不再过滤，已有页面需重新打开")
-object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor {
+object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor, IResolveDex {
 
     override val underArticleAdMaster: Boolean = true
 
@@ -20,8 +23,49 @@ object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor {
 
     private const val TAG = "RemoveArticleAds"
 
+    override val shouldLoadInCurrentProcess: Boolean
+        get() = TargetProcesses.isInMain || TargetProcesses.currentType == TargetProcesses.PROC_TOOLS
+
+    private val transferResult by dexMethod(allowFailure = true) {
+        matcher {
+            usingEqStrings("MicroMsg.BaseTransferRequest")
+            paramTypes("com.tencent.mm.plugin.brandservice.api.TransferResultInfo")
+            returnType("void")
+        }
+    }
+
+    private val transferLogged = java.util.concurrent.atomic.AtomicBoolean()
+    private val articleUrl = Regex("""https?://mp\.weixin\.qq\.com/(?:s(?:/[A-Za-z0-9_-]+)?/?|mp/appmsg/show)(?:[?#].*)?""")
+
     override fun onEnable() {
-        WePacketManager.addInterceptor(this)
+        if (TargetProcesses.isInMain) WePacketManager.addInterceptor(this)
+        if (transferResult.isPlaceholder) return
+        transferResult.hookBefore {
+            if (!isMasterGroupEnabled) return@hookBefore
+            val callback = thisObject ?: return@hookBefore
+            val result = args.firstOrNull() ?: return@hookBefore
+            runCatching { filterArticleTransfer(callback, result) }
+                .onFailure { WeLogger.w(TAG, "article transfer skipped: " + it.javaClass.simpleName) }
+        }
+    }
+
+    // 8.0.81 的 BaseTransferRequest 同时服务其他网页。先确认 h5Url，再处理响应 JSON。
+    private fun filterArticleTransfer(callback: Any, result: Any) {
+        val request = callback.javaClass.declaredFields.singleOrNull {
+            it.type.name == "com.tencent.mm.plugin.brandservice.api.TransferRequestInfo"
+        }?.apply { isAccessible = true }?.get(callback) ?: return
+        val url = request.javaClass.getField("e").get(request) as? String ?: return
+        if (!articleUrl.matches(url)) return
+
+        val payload = result.javaClass.getField("f").get(result) ?: return
+        val jsonField = payload.javaClass.getField("f")
+        val raw = jsonField.get(payload) as? String ?: return
+        if (!raw.contains("\"ad_slot_data\"") && !raw.contains("\"advertisement_info\"")) return
+        val cleaned = cleanAdJson(raw, requireSlots = true) ?: return
+        jsonField.set(payload, cleaned)
+        if (transferLogged.compareAndSet(false, true)) {
+            WeLogger.i(TAG, "已过滤文章网页回调中的广告数据")
+        }
     }
 
     override fun onDisable() {
@@ -67,10 +111,11 @@ object RemoveArticleAds : SwitchFeature(), IWePacketInterceptor {
         return null
     }
 
-    private fun cleanAdJson(value: Any?): String? {
+    private fun cleanAdJson(value: Any?, requireSlots: Boolean = false): String? {
         if (value !is String || !value.trimStart().startsWith("{")) return null
         val adJson = runCatching { JSONObject(value) }.getOrNull() ?: return null
         var modified = false
+        if (requireSlots && !adJson.has("ad_slot_data") && !adJson.has("advertisement_info")) return null
         // 清空广告数组
         if (adJson.has("ad_slot_data")) {
             adJson.put("ad_slot_data", JSONArray())
