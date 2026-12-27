@@ -2,8 +2,7 @@ package h.Hchat.dexkit
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Handler
-import android.os.HandlerThread
+import java.util.concurrent.atomic.AtomicBoolean
 import com.Johnny.wcx.utils.HostInfo
 import h.Hchat.preferences.HchatStorage
 import com.Johnny.wcx.utils.WeLogger
@@ -33,7 +32,7 @@ import java.util.Locale
  * 拉取来源（按序尝试，任一成功即止；全部失败则沿用缓存）：
  *   GitHub raw 主源 + jsDelivr CDN 备源。
  *
- * 该对象所有对外方法均线程安全；网络操作只在内部 HandlerThread 上执行，绝不阻塞主线程。
+ * 该对象所有对外方法均线程安全；网络操作只在临时工作线程 上执行，绝不阻塞主线程。
  */
 object DexFeaturePack {
 
@@ -67,8 +66,7 @@ object DexFeaturePack {
     private var lastSource: String = ""
 
     private var prefs: SharedPreferences? = null
-    private var thread: HandlerThread? = null
-    private var handler: Handler? = null
+    private val refreshing = AtomicBoolean()
 
     @Volatile
     private var initialized = false
@@ -93,21 +91,22 @@ object DexFeaturePack {
         } else {
             lastStatus = "无本地缓存（等待远程更新）"
         }
-        ensureHandler()
-        handler?.post { fetchAndApply() }
+        refresh()
     }
 
-    /** 手动触发一次远程刷新（诊断页/一键修复用）。 */
     fun refresh() {
-        ensureHandler()
-        handler?.post { fetchAndApply() }
-    }
-
-    private fun ensureHandler() {
-        if (handler == null) {
-            val t = runCatching { HandlerThread("WCX-DexFeaturePack").apply { start() } }.getOrNull()
-            thread = t
-            handler = t?.looper?.let { Handler(it) }
+        if (!refreshing.compareAndSet(false, true)) return
+        runCatching {
+            Thread({
+                try {
+                    runCatching { fetchAndApply() }.onFailure { WeLogger.i(TAG, "刷新失败") }
+                } finally {
+                    refreshing.set(false)
+                }
+            }, "WCX-DexFeaturePack").start()
+        }.onFailure {
+            refreshing.set(false)
+            WeLogger.i(TAG, "刷新线程启动失败")
         }
     }
 

@@ -3,6 +3,7 @@ package com.Johnny.wcx.features.items.moments
 import android.app.Activity
 import android.os.Bundle
 import android.view.View
+import com.Johnny.wcx.utils.AttachedLayoutListener
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -134,6 +135,10 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
                 },
                 confirmButton = {
                     Button(onClick = {
+                        if (runCatching { formatEpoch(0L, timeFormatInput.ifBlank { DEFAULT_TIME_FORMAT }) }.isFailure) {
+                            showToast("时间格式无效，请检查后再保存")
+                            return@Button
+                        }
                         textFormat = textFormatInput.ifBlank { DEFAULT_TEXT_FORMAT }
                         timeFormat = timeFormatInput.ifBlank { DEFAULT_TIME_FORMAT }
                         hideGroupIcon = hideGroupIconInput
@@ -147,10 +152,13 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         }
     }
 
+    private val layouts = AttachedLayoutListener()
+
     private fun scheduleAttach(activity: Activity) {
         val root = activity.rootView
         intArrayOf(0, 200, 800, 2000).forEach { delay ->
             root.postDelayed({
+                if (activity.isDestroyed || activity.isFinishing) return@postDelayed
                 runCatching { attachToLists(root) }
                     .onFailure { WeLogger.w(TAG, "attach failed, delay=${delay}ms") }
             }, delay.toLong())
@@ -159,7 +167,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
 
     private fun attachToLists(root: ViewGroup) {
         val container = root.findViewWhich<WxRecyclerView> { it is WxRecyclerView } ?: error("RecyclerView not found")
-        container.viewTreeObserver.addOnGlobalLayoutListener {
+        layouts.bind(container) {
             for (i in 0 until container.childCount) {
                 runCatching {
                     processItemView(container.getChildAt(i))
@@ -167,6 +175,10 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             }
         }
     }
+
+    private fun formatMomentTime(epoch: Long, pattern: String): String =
+        runCatching { formatEpoch(epoch, pattern.ifBlank { DEFAULT_TIME_FORMAT }) }
+            .getOrElse { formatEpoch(epoch, DEFAULT_TIME_FORMAT) }
 
     private fun processItemView(itemView: View) {
         val snsInfo = locateSnsInfo(itemView) ?: return
@@ -176,7 +188,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         val createTime = (fieldCreateTime.field.get(snsInfo) as? Number)?.toInt() ?: 0
         val type = (fieldType.field.get(snsInfo) as? Number)?.toInt() ?: 0
 
-        val timeText = formatEpoch(createTime.toLong() * 1000, timeFormat)
+        val timeText = formatMomentTime(createTime.toLong() * 1000, timeFormat)
         val itemGroup = itemView as ViewGroup
         val timeTextView = itemGroup.findViewWhich<TextView> { view ->
             if (view !is TextView || !view.isVisible) return@findViewWhich false
@@ -217,7 +229,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         type: Int,
         originalText: String,
     ): String {
-        val timeText = formatEpoch(createTime.toLong() * 1000, timeFormat)
+        val timeText = formatMomentTime(createTime.toLong() * 1000, timeFormat)
         val typeText = "0x" + type.toString(16).uppercase(Locale.ROOT)
 
         val format = if (CustomDetails.isEnabled) {

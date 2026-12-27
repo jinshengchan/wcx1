@@ -63,7 +63,7 @@ class WeChatTaskApi(
         val safeKey = key?.takeIf { it.isNotEmpty() }
         lateinit var wrapped: Runnable
         wrapped = Runnable {
-            if (safeKey != null) delayedTasks.remove(safeKey, wrapped)
+            if (safeKey != null && !delayedTasks.remove(safeKey, wrapped)) return@Runnable
             safeRun(runnable)
         }
         if (safeKey != null) {
@@ -115,11 +115,13 @@ class WeChatTaskApi(
 
     fun runThrottled(key: String?, intervalMs: Long, runnable: Runnable?): Boolean {
         if (TextUtils.isEmpty(key) || runnable == null) return false
-        val now = System.currentTimeMillis()
-        val safeKey = key ?: ""
-        val old = lastRunTimes[safeKey]
-        if (old != null && now - old < intervalMs.coerceAtLeast(0L)) return false
-        lastRunTimes[safeKey] = now
+        synchronized(lastRunTimes) {
+            val now = System.currentTimeMillis()
+            val safeKey = key ?: ""
+            val old = lastRunTimes[safeKey]
+            if (old != null && now - old < intervalMs.coerceAtLeast(0L)) return false
+            lastRunTimes[safeKey] = now
+        }
         safeRun(runnable)
         return true
     }

@@ -17,6 +17,10 @@ class PythonPluginScope(val pluginId: String) {
         cleanup += action
     }
 
+    internal fun forget(action: () -> Unit) {
+        synchronized(lock) { cleanup.remove(action) }
+    }
+
     fun trackReference(reference: Any) = synchronized(lock) {
         check(!isClosed) { "Python plugin scope is closed: $pluginId" }
         references += reference

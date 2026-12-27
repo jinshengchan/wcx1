@@ -47,6 +47,9 @@ object HchatScriptBootstrap {
 
     @Volatile
     private var installed = false
+    private var sharedContext: FeatureContext? = null
+    private val completedFeatures = mutableSetOf<Class<*>>()
+    private var checksStarted = false
 
     /** 最近一次安装链路状态；供脚本首页诊断展示（用户截图即可反映根因）。 */
     @Volatile
@@ -69,11 +72,9 @@ object HchatScriptBootstrap {
             " / mmKernel=" + (dex.mmKernelClass?.name ?: "null")
     }
 
-    /** 诊断页用：重置引导状态并重新安装（含把所有 Hook 安装任务重排、强制推进到 WARMUP）。 */
+    /** 诊断页用：复用已安装服务并重试失败项（含把所有 Hook 安装任务重排、强制推进到 WARMUP）。 */
     @Synchronized
     fun retry() {
-        installed = false
-        status = "重新初始化中"
         install()
         // 重新初始化后：
         // 一、强制把就绪阶段推进到 WARMUP —— 否则若 wechat_api:warmup 任务没跑成，
@@ -86,18 +87,16 @@ object HchatScriptBootstrap {
     }
 
     /**
-     * 彻底重新初始化：重建整个引导链路，再强制推进就绪阶段、重排所有 Hook 安装任务。
+     * 彻底重新初始化：检查引导链路，再强制推进就绪阶段、重排所有 Hook 安装任务。
      * 返回逐步执行日志（供诊断页展示）。
      */
     @Synchronized
     fun reinitializeFully(): List<String> {
         val log = mutableListOf<String>()
-        installed = false
-        status = "彻底重新初始化中"
 
         runCatching { install() }.fold(
             onSuccess = {
-                log += "已重建引导链路（DexKitBridge + WechatApiFeature + ScriptPluginFeature）"
+                log += "已检查引导链路，复用已安装服务并重试未完成项"
                 log += "引导状态：" + status
             },
             onFailure = { log += "重建引导链路异常：" + (it.message ?: it.javaClass.simpleName) },
@@ -120,6 +119,39 @@ object HchatScriptBootstrap {
         return log
     }
 
+    private fun createContext(): FeatureContext {
+        val hostContext = HostInfo.application
+        val hostClassLoader = ClassLoaders.HOST
+
+        val dexKitBridge = DexKitBridge.create(HostInfo.appInfo.sourceDir)
+        dexKitBridgeRef = dexKitBridge
+        status = "DexKitBridge 已创建"
+
+        val dexFinder = DexFinder(dexKitBridge, hostClassLoader, hostContext)
+        dexFinderRef = dexFinder
+        val dexBridgeHolder = DexBridgeHolder(
+            dexKitBridge,
+            dexFinder,
+            hostClassLoader,
+            HostInfo.appInfo.sourceDir
+        )
+
+        // moduleContext：Hchat 原本通过 createPackageContext(模块包名) 获取，用于读取模块资源。
+        // WCX 的脚本资源已随模块 ClassLoader 一起加载，这里直接用宿主 Context 兜底即可。
+        return FeatureContext(
+            hostContext,
+            hostContext,
+            hostClassLoader,
+            null,
+            dexKitBridge,
+            dexFinder,
+            EventBus.get(),
+            ConfigStore(hostContext),
+            dexBridgeHolder,
+            UIRegistry.get()
+        )
+    }
+
     @Synchronized
     fun install() {
         if (installed) return
@@ -127,52 +159,31 @@ object HchatScriptBootstrap {
         status = "开始安装"
 
         runCatching {
-            val hostContext = HostInfo.application
-            val hostClassLoader = ClassLoaders.HOST
-
-            val dexKitBridge = DexKitBridge.create(HostInfo.appInfo.sourceDir)
-            dexKitBridgeRef = dexKitBridge
-            status = "DexKitBridge 已创建"
-
-            val dexFinder = DexFinder(dexKitBridge, hostClassLoader, hostContext)
-            dexFinderRef = dexFinder
-            val dexBridgeHolder = DexBridgeHolder(
-                dexKitBridge,
-                dexFinder,
-                hostClassLoader,
-                HostInfo.appInfo.sourceDir
-            )
-
-            // moduleContext：Hchat 原本通过 createPackageContext(模块包名) 获取，用于读取模块资源。
-            // WCX 的脚本资源已随模块 ClassLoader 一起加载，这里直接用宿主 Context 兜底即可。
-            val context = FeatureContext(
-                hostContext,
-                hostContext,
-                hostClassLoader,
-                null,
-                dexKitBridge,
-                dexFinder,
-                EventBus.get(),
-                ConfigStore(hostContext),
-                dexBridgeHolder,
-                UIRegistry.get()
-            )
-
+            val context = sharedContext ?: createContext().also { sharedContext = it }
+            var failed = false
             // 与 Hchat 的 FeatureManager.installAll 保持一致：先 onInit（注册设置 provider 等），再 install。
             runCatching {
-                WechatApiFeature().also { it.onInit(context) }.install(context)
+                if (WechatApiFeature::class.java !in completedFeatures) {
+                    WechatApiFeature().also { it.onInit(context) }.install(context)
+                    completedFeatures += WechatApiFeature::class.java
+                }
             }.onSuccess {
                 status = "WechatApiFeature 安装成功"
             }.onFailure {
                 status = "WechatApiFeature 安装失败：" + (it.message ?: it.javaClass.simpleName)
+                failed = true
                 WeLogger.e(TAG, "WechatApiFeature 安装失败", it)
             }
             runCatching {
-                ScriptPluginFeature().also { it.onInit(context) }.install(context)
+                if (ScriptPluginFeature::class.java !in completedFeatures) {
+                    ScriptPluginFeature().also { it.onInit(context) }.install(context)
+                    completedFeatures += ScriptPluginFeature::class.java
+                }
             }.onSuccess {
                 status += " / ScriptPluginFeature 安装成功"
             }.onFailure {
                 status += " / ScriptPluginFeature 安装失败：" + (it.message ?: it.javaClass.simpleName)
+                failed = true
                 WeLogger.e(TAG, "ScriptPluginFeature 安装失败", it)
             }
 
@@ -181,17 +192,20 @@ object HchatScriptBootstrap {
             // - ProtobufPacketFeature：脚本 sendPacket / 数据包监听；
             // - FakeVoiceDurationFeature：伪造语音时长（未在设置中开启时，其 hook 内部自动跳过）。
             listOf(ProtobufPacketFeature(), FakeVoiceDurationFeature()).forEach { extra ->
+                if (extra.javaClass in completedFeatures) return@forEach
                 val extraName = runCatching { extra.name() }.getOrDefault(extra.javaClass.simpleName)
                 runCatching {
                     extra.onInit(context)
                     if (extra.isEnabled(context)) {
                         extra.install(context)
+                        completedFeatures += extra.javaClass
                         status += " / $extraName 安装成功"
                     } else {
                         status += " / $extraName 未启用"
                     }
                 }.onFailure {
                     status += " / $extraName 安装失败：" + (it.message ?: it.javaClass.simpleName)
+                    failed = true
                     WeLogger.e(TAG, "$extraName 安装失败", it)
                 }
             }
@@ -203,6 +217,9 @@ object HchatScriptBootstrap {
 
             // 冷启动时 DexKit 预热可能较慢、或 warmup 任务偶发没跑成，导致阶段卡在 BRIDGE、
             // 脚本页显示未就绪而需要用户手动修复。这里起一个轻量自愈看门狗。
+            installed = !failed
+            if (checksStarted) return
+            checksStarted = true
             scheduleReadyWatchdog()
 
             WeLogger.i(TAG, "Hchat 脚本子系统已安装（WechatApiFeature + ScriptPluginFeature + markDexBridgeReady）")
@@ -238,6 +255,7 @@ object HchatScriptBootstrap {
                 }
             }, "WCX-Script-SelfCheck").apply { isDaemon = true }.start()
         }.onFailure {
+            installed = false
             status = "引导异常：" + (it.message ?: it.javaClass.simpleName)
             WeLogger.e(TAG, "Hchat 脚本子系统安装失败", it)
         }

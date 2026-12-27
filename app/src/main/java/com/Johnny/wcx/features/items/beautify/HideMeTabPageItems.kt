@@ -1,6 +1,7 @@
 package com.Johnny.wcx.features.items.beautify
 
 import android.view.View
+import com.Johnny.wcx.utils.AttachedLayoutListener
 import android.view.ViewGroup
 import android.widget.ListView
 import android.widget.TextView
@@ -26,8 +27,6 @@ import com.Johnny.wcx.ui.content.DefaultColumn
 import com.Johnny.wcx.ui.content.TextButton
 import com.Johnny.wcx.ui.utils.findViewsWhich
 import com.Johnny.wcx.ui.utils.showComposeDialog
-import java.util.Collections
-import java.util.WeakHashMap
 
 
 @Feature(
@@ -52,22 +51,12 @@ object HideMeTabPageItems : ClickableFeature(), IResolveDex {
     override fun onEnable() {
         methodOnViewCreated.hookAfter {
             val root = args.getOrNull(0) as? ViewGroup ?: return@hookAfter
-            installLayoutListener(root)
+            layouts.bind(root) { applyEntryRules(root) }
             root.post { applyEntryRules(root) }
         }
     }
 
-    private val installedRoots = Collections.synchronizedSet(
-        Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>()),
-    )
-
-    private fun installLayoutListener(root: ViewGroup) {
-        if (!installedRoots.add(root)) return
-
-        root.viewTreeObserver.addOnGlobalLayoutListener {
-            applyEntryRules(root)
-        }
-    }
+    private val layouts = AttachedLayoutListener()
 
     private fun applyEntryRules(root: ViewGroup) {
         val targets = selectedTargets

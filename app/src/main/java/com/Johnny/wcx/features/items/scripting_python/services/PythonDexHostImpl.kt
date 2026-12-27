@@ -14,7 +14,9 @@ import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.FieldMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class PythonDexHostImpl(private val scope: PythonPluginScope) : PythonDexHost {
     override fun findClasses(
@@ -139,7 +141,7 @@ class PythonDexHostImpl(private val scope: PythonPluginScope) : PythonDexHost {
     private val hostVersion get() = "${HostInfo.versionName} (${HostInfo.versionCode})"
 
     private companion object {
-        val executor = Executors.newSingleThreadExecutor { task ->
+        val executor = ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()) { task ->
             Thread(task, "WeChatAI-Python-DexKit").apply { isDaemon = true }
         }
     }

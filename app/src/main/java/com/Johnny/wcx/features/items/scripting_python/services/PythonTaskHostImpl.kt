@@ -8,7 +8,9 @@ import com.Johnny.wcx.features.items.scripting_python.runtime.PythonRuntimeLimit
 import dev.ujhhgtg.wekit.python.api.PythonTaskHandle
 import dev.ujhhgtg.wekit.python.api.PythonTaskHost
 import com.Johnny.wcx.utils.WeLogger
-import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.CountDownLatch
@@ -28,6 +30,7 @@ class PythonTaskHostImpl(private val scope: PythonPluginScope) : PythonTaskHost 
         val completed = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
         val result = AtomicReference<Any?>()
+        lateinit var cancel: () -> Unit
         val wrapped = Runnable {
             started.set(true)
             try {
@@ -35,12 +38,21 @@ class PythonTaskHostImpl(private val scope: PythonPluginScope) : PythonTaskHost 
             } catch (error: Throwable) {
                 failure.set(error)
             } finally {
+                scope.forget(cancel)
                 done.set(true)
                 completed.countDown()
             }
         }
-        mainHandler.post(wrapped)
-        return OwnedTaskHandle(done, started, completed, failure, result, wrapped).also(::own)
+        val handle = OwnedTaskHandle(done, started, completed, failure, result, wrapped)
+        cancel = handle::cancel
+        scope.defer(cancel)
+        if (!mainHandler.post(wrapped)) {
+            scope.forget(cancel)
+            handle.cancel()
+        } else if (scope.isClosed) {
+            mainHandler.removeCallbacks(wrapped)
+        }
+        return handle
     }
 
     override fun mainAsync(task: Callable<Any?>): PythonTaskHandle = main(task)
@@ -50,25 +62,28 @@ class PythonTaskHostImpl(private val scope: PythonPluginScope) : PythonTaskHost 
         val done = AtomicBoolean(false)
         val started = AtomicBoolean(false)
         val completed = CountDownLatch(1)
-        val future = executor.submit<Any?> {
+        lateinit var cancel: () -> Unit
+        val future = FutureTask<Any?> {
             started.set(true)
             try {
                 if (!scope.isClosed) PythonRuntimeLoader.withLookupClassLoader(task::call) else null
             } finally {
+                scope.forget(cancel)
                 done.set(true)
                 completed.countDown()
             }
         }
-        return FutureTaskHandle(future, done, started, completed).also(::own)
-    }
-
-    private fun own(handle: PythonTaskHandle) {
+        val handle = FutureTaskHandle(future, done, started, completed)
+        cancel = handle::cancel
+        scope.defer(cancel)
         try {
-            scope.track(handle, handle::cancel)
+            executor.execute(future)
         } catch (error: Throwable) {
+            scope.forget(cancel)
             handle.cancel()
             throw error
         }
+        return handle
     }
 
     private class OwnedTaskHandle(
@@ -125,9 +140,10 @@ class PythonTaskHostImpl(private val scope: PythonPluginScope) : PythonTaskHost 
     private companion object {
         private const val TAG = "PythonTaskHost"
         val mainHandler by lazy { Handler(Looper.getMainLooper()) }
-        val executor = Executors.newCachedThreadPool { task ->
+        // spawn 允许嵌套等待，饱和时明确拒绝，避免子任务在父任务后排队死锁。
+        val executor = ThreadPoolExecutor(0, 8, 15L, TimeUnit.SECONDS, SynchronousQueue<Runnable>(), java.util.concurrent.ThreadFactory { task ->
             Thread(task, "WeChatAI-Python-Task").apply { isDaemon = true }
-        }
+        })
 
         fun awaitDrain(completed: CountDownLatch) {
             if (!completed.await(PythonRuntimeLimits.TASK_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
